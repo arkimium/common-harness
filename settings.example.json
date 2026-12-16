@@ -1,0 +1,34 @@
+{
+  "provider": "deepseek",
+  "identity": {
+    "user": "Celin",
+    "assistant": "Nova"
+  },
+  "agent": {
+    "name": "expert",
+    "thinking": "high",
+    "context_length": 128000,
+    "max_steps": 24,
+    "max_tokens": 8192
+  },
+  "permissions": "ask",
+  "permission_mode": "ask",
+  "theme": "nascence",
+  "auto_compaction": true,
+  "notices": true,
+  "warnings": true,
+  "hide_thinking": false,
+  "http_idle_timeout": 120,
+  "session_sharing": false,
+  "transport": "auto",
+  "steering_mode": "interrupt",
+  "follow_up_mode": "auto",
+  "terminal_progress": true,
+  "prompt_history": true,
+  "fast_mode": false,
+  "ultrafast_mode": false,
+  "tools": {
+    "timeout_seconds": 120,
+    "max_output_chars": 30000
+  }
+}

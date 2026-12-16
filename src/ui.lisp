@@ -1,0 +1,1715 @@
+(in-package #:common-harness)
+
+;;;; Structured TUI entries. Each entry is rendered as its own separated block
+;;;; so user messages, assistant text, thinking, commands, and CLI notices are
+;;;; visually distinct.
+
+(defstruct ui-entry
+  kind
+  text
+  meta)
+
+(defstruct ui-modal
+  kind
+  title
+  message
+  items
+  selected
+  scroll
+  editing-key
+  edit-text
+  digit-buffer
+  specs
+  error-message
+  help)
+
+(defstruct (ui (:constructor %make-ui))
+  settings
+  stream
+  color
+  header-printed
+  fullscreen-p
+  raw-mode-p
+  terminal-state
+  width
+  height
+  context-used
+  session-cost
+  input
+  input-cursor
+  input-label
+  input-active-p
+  completion-enabled-p
+  completion-matches
+  completion-cycle
+  completion-cycle-index
+  scroll-offset
+  rendering-p
+  suppress-render-p
+  entries
+  current-assistant-entry
+  current-thinking-entry
+  current-tool-entry
+  thinking-expanded
+  busy-p
+  reasoning-open-p
+  message-history
+  message-history-index
+  message-history-draft
+  modal)
+
+(defun make-ui (settings &key (stream *standard-output*))
+  (let ((ui
+          (%make-ui
+           :settings settings
+           :stream stream
+           :color (and (settings-color settings)
+                       (interactive-stream-p stream)
+                       (not (uiop:getenv "NO_COLOR")))
+           :header-printed nil
+           :fullscreen-p nil
+           :raw-mode-p nil
+           :terminal-state nil
+           :width 80
+           :height 24
+           :context-used 0
+           :session-cost nil
+           :input ""
+           :input-cursor 0
+           :input-label nil
+           :input-active-p nil
+           :completion-enabled-p nil
+           :completion-matches nil
+           :completion-cycle nil
+           :completion-cycle-index 0
+           :scroll-offset 0
+           :rendering-p nil
+           :suppress-render-p nil
+           :entries (make-array 0 :adjustable t :fill-pointer 0)
+           :current-assistant-entry nil
+           :current-thinking-entry nil
+           :current-tool-entry nil
+           :thinking-expanded (not (settings-hide-thinking settings))
+           :busy-p nil
+           :reasoning-open-p nil
+           :message-history '()
+           :message-history-index nil
+           :message-history-draft nil
+           :modal nil)))
+    ui))
+
+;;;; Themes
+
+(defparameter *theme-palettes*
+  '(("nascence"
+     (:accent "1;36" :user "1;36" :assistant "1;35" :thinking "2;36"
+      :tool "2" :border "2" :muted "2" :warning "1;33" :error "1;31"
+      :success "32" :input "1;37" :status "1" :welcome "1;36"))
+    ("ocean"
+     (:accent "1;34" :user "1;34" :assistant "1;36" :thinking "2;34"
+      :tool "2" :border "34" :muted "2" :warning "1;33" :error "1;31"
+      :success "32" :input "1;37" :status "1" :welcome "1;36"))
+    ("forest"
+     (:accent "1;32" :user "1;32" :assistant "1;33" :thinking "2;32"
+      :tool "2" :border "32" :muted "2" :warning "1;33" :error "1;31"
+      :success "32" :input "1;37" :status "1" :welcome "1;32"))
+    ("amber"
+     (:accent "1;33" :user "1;33" :assistant "1;35" :thinking "2;33"
+      :tool "2" :border "33" :muted "2" :warning "1;33" :error "1;31"
+      :success "32" :input "1;37" :status "1" :welcome "1;33"))
+    ("mono"
+     (:accent "" :user "" :assistant "" :thinking "" :tool "" :border ""
+      :muted "" :warning "" :error "" :success "" :input "" :status ""
+      :welcome ""))
+    ("light"
+     (:accent "34" :user "34" :assistant "35" :thinking "90"
+      :tool "90" :border "90" :muted "90" :warning "33" :error "31"
+      :success "32" :input "30" :status "30" :welcome "34"))))
+
+(defun ui-theme-style (ui role)
+  (let* ((theme (and (ui-settings ui) (settings-theme (ui-settings ui))))
+         (palette (second (assoc (or theme "nascence") *theme-palettes*
+                                 :test #'string=))))
+    (or (getf palette role) (getf palette :muted) "2")))
+
+(defun paint-role (ui role text)
+  (if (ui-color ui)
+      (let ((style (ui-theme-style ui role)))
+        (if (string-empty-p style)
+            text
+            (format nil "~C[~Am~A~C[0m" #\Escape style text #\Escape)))
+      text))
+
+(defun paint (ui text &rest codes)
+  (if (ui-color ui)
+      (let* ((key (format nil "~{~A~^;~}" codes))
+             (mapped
+               (cond
+                 ((or (string= key "1;36") (string= key "36")) (ui-theme-style ui :accent))
+                 ((string= key "1;35") (ui-theme-style ui :assistant))
+                 ((string= key "1;33") (ui-theme-style ui :warning))
+                 ((string= key "1;31") (ui-theme-style ui :error))
+                 ((string= key "32") (ui-theme-style ui :success))
+                 ((string= key "2") (ui-theme-style ui :muted))
+                 ((string= key "1") (ui-theme-style ui :status))
+                 (t (format nil "~{~A~^;~}" codes)))))
+        (if (string-empty-p mapped)
+            text
+            (format nil "~C[~Am~A~C[0m"
+                    #\Escape mapped text #\Escape)))
+      text))
+
+(defun ui-write-raw (ui text)
+  (write-string text (ui-stream ui))
+  (finish-output (ui-stream ui)))
+
+;;;; ANSI helpers and line wrapping
+
+(defun ansi-sequence-end (string index)
+  (let ((length (length string)))
+    (if (and (< (1+ index) length)
+             (char= (char string (1+ index)) #\[))
+        (loop for position from (+ index 2) below length
+              for character = (char string position)
+              when (<= #x40 (char-code character) #x7E)
+                return (1+ position)
+              finally (return length))
+        (min length (1+ index)))))
+
+(defun wrap-ansi-line (line width)
+  "Wrap LINE to WIDTH visible columns, preserving SGR escape sequences."
+  (let* ((width (max 1 width))
+         (lines '())
+         (chunks '())
+         (visible 0)
+         (active '()))
+    (labels ((begin-line ()
+               (setf chunks
+                     (if active
+                         (list (apply #'concat (reverse active)))
+                         nil)
+                     visible 0))
+             (finish-line ()
+               (let ((text (if chunks
+                               (apply #'concat (nreverse chunks))
+                               "")))
+                 (when (and active (plusp (length text)))
+                   (setf text (concat text (format nil "~C[0m" #\Escape))))
+                 (push text lines)
+                 (setf chunks nil)
+                 (begin-line))))
+      (loop with index = 0
+            while (< index (length line))
+            for character = (char line index)
+            do (cond
+                 ((char= character #\Escape)
+                  (let* ((end (ansi-sequence-end line index))
+                         (sequence (subseq line index end)))
+                    (push sequence chunks)
+                    (if (string= sequence (format nil "~C[0m" #\Escape))
+                        (setf active nil)
+                        (push sequence active))
+                    (setf index end)))
+                 ((char= character #\Tab)
+                  (loop repeat 4
+                        do (when (>= visible width)
+                             (finish-line))
+                           (push " " chunks)
+                           (incf visible))
+                  (incf index))
+                 (t
+                  (when (>= visible width)
+                    (finish-line))
+                  (push (string character) chunks)
+                  (incf visible)
+                  (incf index))))
+      (let ((text (if chunks
+                      (apply #'concat (nreverse chunks))
+                      "")))
+        (if (or (plusp visible) (null lines))
+            (progn
+              (when (and active (plusp (length text)))
+                (setf text (concat text (format nil "~C[0m" #\Escape))))
+              (push text lines))
+            (when (null lines)
+              (push "" lines))))
+      (nreverse lines))))
+
+;;;; Terminal state and size
+
+(defun terminal-size ()
+  (let ((parsed nil))
+    (when (and (unix-p) (find-executable "stty"))
+      (handler-case
+          (let ((output (uiop:run-program "stty size < /dev/tty"
+                                          :output :string
+                                          :error-output :string
+                                          :ignore-error-status t)))
+            (when (and output (stringp output))
+              (let* ((parts (split-string (trim-string output) #\Space))
+                     (rows (ignore-errors (parse-integer (first parts))))
+                     (columns (ignore-errors (parse-integer (second parts)))))
+                (when (and rows columns
+                           (> rows 0) (> columns 0))
+                  (setf parsed (cons rows columns))))))
+        (error () nil)))
+    (cond
+      (parsed parsed)
+      (t
+       (let ((rows (or (ignore-errors
+                           (parse-integer (or (uiop:getenv "LINES") "")))
+                       24))
+             (columns (or (ignore-errors
+                              (parse-integer (or (uiop:getenv "COLUMNS") "")))
+                          80)))
+         (cons (max 6 rows) (max 20 columns)))))))
+
+#+(and sbcl (not win32))
+(defun terminal-raw-enter ()
+  (handler-case
+      (let* ((original (sb-posix:tcgetattr 0))
+             (raw (sb-posix:tcgetattr 0)))
+        (setf (sb-posix:termios-lflag raw)
+              (logand (sb-posix:termios-lflag raw)
+                      (lognot (logior sb-posix:echo
+                                      sb-posix:icanon
+                                      sb-posix:isig))))
+        (sb-posix:tcsetattr 0 sb-posix:tcsanow raw)
+        original)
+    (error () nil)))
+
+#+(and sbcl (not win32))
+(defun terminal-raw-leave (state)
+  (when state
+    (handler-case
+        (sb-posix:tcsetattr 0 sb-posix:tcsanow state)
+      (error () nil))))
+
+#-(and sbcl (not win32))
+(defun terminal-raw-enter ()
+  (when (and (unix-p) (find-executable "stty"))
+    (handler-case
+        (let ((saved
+                (trim-string
+                 (uiop:run-program "stty -g < /dev/tty"
+                                   :output :string
+                                   :error-output :string
+                                   :ignore-error-status t))))
+          (when (and saved (plusp (length saved)))
+            (uiop:run-program
+             "stty -echo -icanon -isig min 1 time 0 < /dev/tty"
+             :output :string
+             :error-output :string
+             :ignore-error-status t)
+            saved))
+      (error () nil))))
+
+#-(and sbcl (not win32))
+(defun terminal-raw-leave (state)
+  (when (and state (unix-p) (find-executable "stty"))
+    (handler-case
+        (uiop:run-program
+         (format nil "stty '~A' < /dev/tty" state)
+         :output :string
+         :error-output :string
+         :ignore-error-status t)
+      (error () nil))))
+
+(defun ui-fullscreen-capable-p (ui)
+  (and (interactive-stream-p *standard-input*)
+       (interactive-stream-p (ui-stream ui))))
+
+(defun ui-enter-fullscreen (ui)
+  (when (ui-fullscreen-capable-p ui)
+    (let ((size (terminal-size)))
+      (setf (ui-height ui) (car size)
+            (ui-width ui) (cdr size)))
+    (setf (ui-fullscreen-p ui) t)
+    (let ((state (terminal-raw-enter)))
+      (setf (ui-terminal-state ui) state
+            (ui-raw-mode-p ui) (not (null state))))
+    (clear-pending-input)
+    (ui-write-raw ui (format nil "~C[?1049h~C[2J~C[H~C[?25l"
+                             #\Escape #\Escape #\Escape #\Escape))
+    (setf (ui-scroll-offset ui) 0)))
+
+(defun ui-leave-fullscreen (ui)
+  (when (ui-fullscreen-p ui)
+    (setf (ui-fullscreen-p ui) nil
+          (ui-input-active-p ui) nil
+          (ui-completion-matches ui) nil
+          (ui-modal ui) nil
+          (ui-busy-p ui) nil)
+    (ignore-errors
+      (ui-write-raw ui (format nil "~C[0m~C[?25h~C[?1049l"
+                               #\Escape #\Escape #\Escape)))
+    (terminal-raw-leave (ui-terminal-state ui))
+    (setf (ui-raw-mode-p ui) nil
+          (ui-terminal-state ui) nil)))
+
+;;;; Structured transcript entries
+
+(defun ui-entries-push (ui entry)
+  (vector-push-extend entry (ui-entries ui))
+  entry)
+
+(defun ui-append-entry (ui kind text &optional meta)
+  (let ((entries (ui-entries ui)))
+    (if (and (eq kind :raw)
+             (plusp (length entries))
+             (eq (ui-entry-kind (aref entries (1- (length entries)))) :raw))
+        (let ((existing (aref entries (1- (length entries)))))
+          (setf (ui-entry-text existing)
+                (concat (ui-entry-text existing) (or text "")))
+          existing)
+        (ui-entries-push ui (make-ui-entry :kind kind
+                                           :text (or text "")
+                                           :meta meta)))))
+
+(defun ui-clear-transcript (ui)
+  (setf (ui-entries ui) (make-array 0 :adjustable t :fill-pointer 0)
+        (ui-current-assistant-entry ui) nil
+        (ui-current-thinking-entry ui) nil
+        (ui-current-tool-entry ui) nil
+        (ui-scroll-offset ui) 0)
+  (when (ui-fullscreen-p ui)
+    (ui-render ui)))
+
+(defun ui-write (ui control-string &rest arguments)
+  (let ((text (apply #'format nil control-string arguments)))
+    (if (ui-fullscreen-p ui)
+        (progn
+          (ui-append-entry ui :raw text)
+          (ui-render ui))
+        (progn
+          (write-string text (ui-stream ui))
+          (finish-output (ui-stream ui))))))
+
+(defun ui-fresh-line (ui)
+  (if (ui-fullscreen-p ui)
+      (ui-render ui)
+      (fresh-line (ui-stream ui))))
+
+(defun ui-info (ui control-string &rest arguments)
+  (when (settings-notices (ui-settings ui))
+    (let ((text (strip-ansi (apply #'format nil control-string arguments))))
+      (if (ui-fullscreen-p ui)
+          (progn
+            (ui-append-entry ui :notice text)
+            (ui-render ui))
+          (progn
+            (ui-fresh-line ui)
+            (ui-write ui "~A~%"
+                      (paint ui text "2")))))))
+
+(defun ui-warning (ui control-string &rest arguments)
+  (when (settings-warnings (ui-settings ui))
+    (let ((text (strip-ansi (apply #'format nil control-string arguments))))
+      (if (ui-fullscreen-p ui)
+          (progn
+            (ui-append-entry ui :warning text)
+            (ui-render ui))
+          (progn
+            (ui-fresh-line ui)
+            (ui-write ui "~A ~A~%"
+                      (paint ui "warning:" "1;33")
+                      text))))))
+
+(defun ui-error (ui control-string &rest arguments)
+  (let ((text (strip-ansi (apply #'format nil control-string arguments))))
+    (if (ui-fullscreen-p ui)
+        (progn
+          (ui-append-entry ui :error text)
+          (ui-render ui))
+        (progn
+          (ui-fresh-line ui)
+          (ui-write ui "~A ~A~%"
+                    (paint ui "error:" "1;31")
+                    text)))))
+
+(defun ui-close-reasoning (ui)
+  (when (ui-reasoning-open-p ui)
+    (fresh-line (ui-stream ui))
+    (finish-output (ui-stream ui))
+    (setf (ui-reasoning-open-p ui) nil)))
+
+(defun ui-banner (ui)
+  (let ((settings (ui-settings ui)))
+    (if (ui-fullscreen-p ui)
+        (progn
+          (ui-append-entry ui :welcome +skill0-body+
+                           (list :label "skill0"))
+          (ui-append-entry ui :notice
+                           "/help commands · Tab completes · Ctrl+E thinking · Esc interrupts · F5 retries · /wq quits")
+          (ui-render ui))
+        (progn
+          (ui-fresh-line ui)
+          (ui-write ui "~A~%"
+                    (paint ui +release-name+ "1"))
+          (ui-write ui "~A~%"
+                    (paint ui (strip-ansi (settings-workspace-line)) "2"))
+          (ui-write ui "~A~%"
+                    (paint ui (strip-ansi (settings-model-line settings)) "2"))
+          (ui-write ui "~A~%"
+                    (paint ui (concat "skill0: " +skill0-body+) "2"))
+          (ui-write ui "~A~%~%"
+                    (paint ui "/help commands · /wq quits" "2"))))))
+
+(defun ui-prompt (ui)
+  (unless (ui-fullscreen-p ui)
+    (ui-fresh-line ui)
+    (ui-write ui "~A ❯ "
+              (paint ui (settings-identity-user (ui-settings ui)) "1;36"))))
+
+(defun ui-user-prompt-label (ui)
+  (format nil "~A ❯ " (settings-identity-user (ui-settings ui))))
+
+(defun ui-user-message (ui text)
+  (if (ui-fullscreen-p ui)
+      (progn
+        (ui-append-entry ui :user (strip-ansi text))
+        (setf (ui-scroll-offset ui) 0)
+        (ui-render ui))
+      (progn
+        (ui-fresh-line ui)
+        (ui-write ui "~A ❯ ~A~%"
+                  (paint ui (settings-identity-user (ui-settings ui)) "1;36")
+                  (strip-ansi text)))))
+
+(defun ui-begin-assistant-turn (ui)
+  (setf (ui-header-printed ui) nil
+        (ui-current-assistant-entry ui) nil
+        (ui-current-thinking-entry ui) nil
+        (ui-current-tool-entry ui) nil
+        (ui-reasoning-open-p ui) nil))
+
+(defun ui-begin-model-step (ui)
+  "Start a separate transcript block for each model/tool step."
+  (setf (ui-current-assistant-entry ui) nil
+        (ui-current-thinking-entry ui) nil
+        (ui-current-tool-entry ui) nil))
+
+(defun ui-ensure-assistant-entry (ui)
+  (or (ui-current-assistant-entry ui)
+      (let ((entry (ui-append-entry ui :assistant "")))
+        (setf (ui-current-assistant-entry ui) entry)
+        entry)))
+
+(defun ui-ensure-assistant-header (ui)
+  (unless (ui-header-printed ui)
+    (let ((settings (ui-settings ui)))
+      (ui-fresh-line ui)
+      (ui-write ui "~A ~A~%"
+                (paint ui (settings-identity-assistant settings) "1;35")
+                (paint ui (strip-ansi
+                           (format nil "· ~A/~A"
+                                   (settings-provider-name settings)
+                                   (settings-model settings)))
+                       "2"))
+      (setf (ui-header-printed ui) t))))
+
+(defun ui-assistant-text (ui text)
+  (unless (string-empty-p text)
+    (if (ui-fullscreen-p ui)
+        (let ((entry (ui-ensure-assistant-entry ui)))
+          (setf (ui-entry-text entry)
+                (concat (ui-entry-text entry) (strip-ansi text)))
+          (ui-render ui))
+        (progn
+          (ui-close-reasoning ui)
+          (ui-ensure-assistant-header ui)
+          (ui-write ui "~A" (strip-ansi text))))))
+
+(defun ui-assistant-reasoning (ui text)
+  (unless (string-empty-p text)
+    (if (ui-fullscreen-p ui)
+        (let ((entry (or (ui-current-thinking-entry ui)
+                         (let ((created (ui-append-entry ui :thinking "")))
+                           (setf (ui-current-thinking-entry ui) created)
+                           created))))
+          (setf (ui-entry-text entry)
+                (concat (ui-entry-text entry) (strip-ansi text)))
+          (ui-render ui))
+        (unless (settings-hide-thinking (ui-settings ui))
+          (unless (ui-reasoning-open-p ui)
+            (ui-fresh-line ui)
+            (ui-write ui "~A"
+                      (paint ui "thinking: " "2"))
+            (setf (ui-reasoning-open-p ui) t))
+          (ui-write ui "~A" (strip-ansi text))))))
+
+(defun ui-tool-call (ui tool-name summary &key arguments)
+  (if (ui-fullscreen-p ui)
+      (progn
+        (let ((entry (ui-append-entry
+                      ui :tool summary
+                      (list :name tool-name
+                            :summary summary
+                            :arguments arguments
+                            :result nil
+                            :success nil
+                            :elapsed nil))))
+          (setf (ui-current-tool-entry ui) entry))
+        (ui-render ui))
+      (progn
+        (ui-close-reasoning ui)
+        (ui-ensure-assistant-header ui)
+        (ui-fresh-line ui)
+        (ui-write ui "  ~A ~A~%"
+                  (paint ui "⚙" "2")
+                  (paint ui (if (string-empty-p summary)
+                                tool-name
+                                (format nil "~A · ~A" tool-name
+                                        (first-line (strip-ansi summary))))
+                         "2")))))
+
+(defun ui-tool-result (ui success result elapsed)
+  (let* ((first-line (first-line (strip-ansi result)))
+         (summary (truncate-string first-line 120)))
+    (if (ui-fullscreen-p ui)
+        (let ((entry (or (ui-current-tool-entry ui)
+                         (ui-append-entry ui :tool "command"))))
+          (setf (ui-entry-meta entry)
+                (list :name (or (getf (ui-entry-meta entry) :name) "tool")
+                      :summary (or (getf (ui-entry-meta entry) :summary) "")
+                      :arguments (getf (ui-entry-meta entry) :arguments)
+                      :result result
+                      :success success
+                      :elapsed elapsed))
+          (ui-render ui))
+        (progn
+          (ui-close-reasoning ui)
+          (let ((status (if success
+                            (paint ui "ok" "32")
+                            (paint ui "failed" "31"))))
+            (ui-write ui "    ~A ~A ~A~%"
+                      (paint ui "↳" "2")
+                      status
+                      (paint ui (format nil "~A · ~A"
+                                        summary
+                                        (format-seconds elapsed))
+                             "2")))))))
+
+(defun ui-assistant-end (ui)
+  (if (ui-fullscreen-p ui)
+      (progn
+        (setf (ui-current-assistant-entry ui) nil
+              (ui-current-thinking-entry ui) nil
+              (ui-current-tool-entry ui) nil)
+        (ui-render ui))
+      (progn
+        (ui-close-reasoning ui)
+        (when (ui-header-printed ui)
+          (ui-fresh-line ui)
+          (setf (ui-header-printed ui) nil)))))
+
+(defun ui-shell-result (ui output exit-code truncated-p timed-out-p)
+  (let ((text (and output (strip-ansi output))))
+    (if (ui-fullscreen-p ui)
+        (let ((body (with-output-to-string (out)
+                      (when (and text (plusp (length text)))
+                        (write-string text out))
+                      (when truncated-p
+                        (write-string "\n[output truncated]" out))
+                      (cond
+                        (timed-out-p
+                         (format out "\nShell command timed out (exit ~A)."
+                                 (or exit-code "?")))
+                        ((and (integerp exit-code) (not (zerop exit-code)))
+                         (format out "\nShell exit code ~D." exit-code))))))
+          (ui-append-entry ui :shell body)
+          (setf (ui-scroll-offset ui) 0)
+          (ui-render ui))
+        (progn
+          (ui-close-reasoning ui)
+          (ui-fresh-line ui)
+          (when (and text (plusp (length text)))
+            (ui-write ui "~A" text)
+            (unless (char= (char text (1- (length text))) #\Newline)
+              (ui-fresh-line ui)))
+          (when truncated-p
+            (ui-warning ui "Shell output truncated."))
+          (cond
+            (timed-out-p
+             (ui-error ui "Shell command timed out (exit ~A)." (or exit-code "?")))
+            ((and (integerp exit-code) (not (zerop exit-code)))
+             (ui-info ui "Shell exit code ~D." exit-code)))
+          (ui-fresh-line ui)))))
+
+;;;; Status bar and entry rendering
+
+(defun format-compact-tokens (count)
+  (let ((count (or count 0)))
+    (cond
+      ((>= count 1000000)
+       (let ((value (/ count 1000000.0d0)))
+         (format nil "~,1FM" value)))
+      ((>= count 1000)
+       (let* ((value (/ count 1000.0d0))
+              (rendered (format nil "~,1F" value)))
+         (if (string-suffix-p ".0" rendered)
+             (concat (subseq rendered 0 (- (length rendered) 2)) "K")
+             (concat rendered "K"))))
+      (t (format nil "~D" count)))))
+
+(defun format-cost-value (cost)
+  (if (null cost)
+      "n/a"
+      (format nil "$~,6F" cost)))
+
+(defun ui-status-parts (ui)
+  "Return (values left right) for the bottom info bar."
+  (let* ((settings (ui-settings ui))
+         (provider (settings-provider-name settings))
+         (model (or (settings-model settings) "(no model)"))
+         (used (or (ui-context-used ui) 0))
+         (limit (settings-context-length settings))
+         (cost (format-cost-value (ui-session-cost ui)))
+         (speed (settings-speed-label settings))
+         (busy-prefix (if (and (ui-busy-p ui)
+                               (ui-fullscreen-p ui)
+                               (settings-terminal-progress settings))
+                          "● " ""))
+         (left (format nil "~A~A/~A • ~A • ~A"
+                       busy-prefix provider model
+                       (settings-thinking settings) speed))
+         (right (format nil "~A/~A ~A"
+                        (format-compact-tokens used)
+                        (format-compact-tokens limit)
+                        cost)))
+    (values left right)))
+
+(defun ui-status-line (ui)
+  (multiple-value-bind (left right) (ui-status-parts ui)
+    (format nil "~A · ~A" left right)))
+
+(defun ui-status-bar-render (ui width)
+  (multiple-value-bind (left right) (ui-status-parts ui)
+    (let* ((left-raw (truncate-string left (max 1 (- width (1+ (length right))))))
+           (gap (max 1 (- width (length left-raw) (length right)))))
+      (concat (paint-role ui :accent left-raw)
+              (make-string gap :initial-element #\Space)
+              (paint-role ui :muted right)))))
+
+(defun ui-wrap-plain (text width)
+  (let ((lines '()))
+    (dolist (logical (split-lines (strip-ansi (or text ""))))
+      (dolist (wrapped (wrap-ansi-line (string-right-trim (list #\Return) logical)
+                                       (max 1 width)))
+        (push wrapped lines)))
+    (if lines (nreverse lines) (list ""))))
+
+(defun ui-box-lines (ui role header text width &key (prefix "│ "))
+  (let* ((width (max 16 width))
+         (inner (max 1 (- width (length prefix))))
+         (wrapped (ui-wrap-plain text inner))
+         (lines '()))
+    (push (paint-role ui :border (truncate-string (format nil "╭─ ~A" header) width))
+          lines)
+    (dolist (line wrapped)
+      (push (concat (paint-role ui :border prefix)
+                    (paint-role ui role line))
+            lines))
+    (push (paint-role ui :border "╰─") lines)
+    (nreverse lines)))
+
+(defun ui-tool-entry-lines (ui entry width)
+  (let* ((meta (ui-entry-meta entry))
+         (name (or (getf meta :name) "tool"))
+         (summary (or (getf meta :summary) (ui-entry-text entry) ""))
+         (expanded (ui-thinking-expanded ui))
+         (line (if (string-empty-p summary)
+                   name
+                   (format nil "~A · ~A" name (first-line summary)))))
+    (if expanded
+        (let* ((body (with-output-to-string (out)
+                       (when (getf meta :arguments)
+                         (format out "args: ~A~%"
+                                 (truncate-string
+                                  (strip-ansi (getf meta :arguments)) 400)))
+                       (if (getf meta :result)
+                           (format out "↳ ~A · ~A · ~A"
+                                   (if (getf meta :success) "ok" "failed")
+                                   (truncate-string
+                                    (first-line (strip-ansi (getf meta :result))) 160)
+                                   (format-duration-short (getf meta :elapsed)))
+                           (write-string "… running" out)))))
+          (ui-box-lines ui :tool (concat "⚙ " line) body width))
+        (list (concat (paint-role ui :border "│ ")
+                      (paint-role ui :tool (truncate-string (concat "⚙ " line) (- width 2))))))))
+
+(defun ui-entry-render-lines (ui entry width)
+  (let* ((settings (ui-settings ui))
+         (kind (ui-entry-kind entry))
+         (text (ui-entry-text entry)))
+    (case kind
+      (:welcome
+       (ui-box-lines ui :welcome
+                     (or (getf (ui-entry-meta entry) :label) "skill0")
+                     text width))
+      (:user
+       (ui-box-lines ui :user
+                     (format nil "~A ❯" (settings-identity-user settings))
+                     text width))
+      (:assistant
+       (ui-box-lines ui :assistant
+                     (format nil "~A · ~A/~A"
+                             (settings-identity-assistant settings)
+                             (settings-provider-name settings)
+                             (or (settings-model settings) "(no model)"))
+                     text width))
+      (:thinking
+       (if (ui-thinking-expanded ui)
+           (ui-box-lines ui :thinking
+                         "thinking · Ctrl+E to collapse"
+                         text width
+                         :prefix "┊ ")
+           (let ((count (length (strip-ansi text))))
+             (list (paint-role
+                    ui :muted
+                    (truncate-string
+                     (format nil "│ thinking · ~D chars hidden · Ctrl+E to expand"
+                             count)
+                     width))))))
+      (:tool
+       (ui-tool-entry-lines ui entry width))
+      (:shell
+       (ui-box-lines ui :tool "shell" text width))
+      (:notice
+       (ui-wrap-plain (concat "  • " text) width))
+      (:warning
+       (mapcar (lambda (line)
+                 (paint-role ui :warning (concat "  ⚠ " line)))
+               (ui-wrap-plain text (max 1 (- width 4)))))
+      (:error
+       (mapcar (lambda (line)
+                 (paint-role ui :error (concat "  ✗ " line)))
+               (ui-wrap-plain text (max 1 (- width 4)))))
+      (:raw
+       (mapcar (lambda (line) (paint-role ui :muted (concat "  " line)))
+               (ui-wrap-plain text (max 1 (- width 2)))))
+      (t
+       (ui-wrap-plain text width)))))
+
+(defun ui-visual-lines (ui width)
+  (let ((lines '())
+        (count (length (ui-entries ui))))
+    (loop for index below count
+          for entry = (aref (ui-entries ui) index)
+          do (let ((rendered (ui-entry-render-lines ui entry width)))
+               (dolist (line rendered)
+                 (push line lines)))
+             (when (and (not (eq (ui-entry-kind entry) :raw))
+                        (< index (1- count)))
+               (push "" lines)))
+    (nreverse lines)))
+
+;;;; Completion rendering and input state
+
+(defun ui-completion-line (ui item width)
+  (let* ((label (completion-item-label item))
+         (description (completion-item-description item))
+         (text (if (string-empty-p description)
+                   (format nil "  ~A" label)
+                   (format nil "  ~A — ~A" label description))))
+    (paint-role ui :accent (strip-ansi (truncate-string text width)))))
+
+(defun ui-completion-display-lines (ui width max-lines)
+  (let ((matches (ui-completion-matches ui)))
+    (when (and (ui-completion-enabled-p ui)
+               (ui-input-active-p ui)
+               matches
+               (> max-lines 0))
+      (let ((shown (min (length matches) max-lines))
+            (total (length matches)))
+        (if (> total max-lines)
+            (let ((visible-count (max 0 (1- max-lines))))
+              (append
+               (loop for item in (subseq matches 0 visible-count)
+                     collect (ui-completion-line ui item width))
+               (list (paint-role
+                      ui :muted
+                      (strip-ansi
+                       (truncate-string
+                        (if (zerop visible-count)
+                            (format nil "  ~A … (+~D more)"
+                                    (completion-item-label (first matches))
+                                    (1- total))
+                            (format nil "  … ~D more" (- total visible-count)))
+                        width))))))
+            (loop for item in (subseq matches 0 shown)
+                  collect (ui-completion-line ui item width)))))))
+
+(defun ui-input-render-values (ui width)
+  "Return (values line cursor-column-1-based)."
+  (let* ((label (concat "╭─ " (ui-user-prompt-label ui)))
+         (label (if (> (length label) (max 1 (- width 2)))
+                    (subseq label 0 (max 1 (- width 2)))
+                    label))
+         (prefix-visible (length label))
+         (input (ui-input ui))
+         (cursor (min (max 0 (ui-input-cursor ui)) (length input)))
+         (available (max 1 (- width prefix-visible)))
+         (start (if (> cursor available) (- cursor available) 0))
+         (end (min (length input) (+ start available)))
+         (visible-input (subseq input start end))
+         (cursor-column (+ prefix-visible (1+ (- cursor start)))))
+    (values (concat (paint-role ui :input label)
+                    visible-input)
+            (min width (max 1 cursor-column)))))
+
+(defun ui-update-completions (ui)
+  (setf (ui-completion-matches ui)
+        (when (and (ui-completion-enabled-p ui)
+                   (ui-input-active-p ui))
+          (completion-items-for-input (ui-input ui)))))
+
+(defun ui-reset-completion-cycle (ui)
+  (setf (ui-completion-cycle ui) nil
+        (ui-completion-cycle-index ui) 0))
+
+(defun ui-set-input (ui text &optional cursor)
+  (setf (ui-input ui) text
+        (ui-input-cursor ui) (or cursor (length text))))
+
+(defun ui-cycle-completion (ui direction)
+  (let* ((matches (or (ui-completion-cycle ui)
+                      (completion-items-for-input (ui-input ui))))
+         (count (length matches)))
+    (when (plusp count)
+      (let ((index (mod (+ (ui-completion-cycle-index ui) direction) count)))
+        (setf (ui-completion-cycle ui) matches
+              (ui-completion-cycle-index ui) index)
+        (ui-set-input ui (completion-item-value (nth index matches)))))))
+
+(defun ui-complete-input (ui)
+  (let* ((input (ui-input ui))
+         (matches (completion-items-for-input input))
+         (cycle (ui-completion-cycle ui)))
+    (cond
+      ((null matches) nil)
+      ((= (length matches) 1)
+       (let* ((item (first matches))
+              (completed (concat (completion-item-value item)
+                                 (completion-item-suffix item))))
+         (ui-set-input ui completed)
+         (ui-reset-completion-cycle ui)))
+      (t
+       (let ((common (longest-common-prefix
+                      (mapcar #'completion-item-value matches))))
+         (cond
+           ((> (length common) (length input))
+            (ui-set-input ui common)
+            (ui-reset-completion-cycle ui))
+           (cycle
+            (ui-cycle-completion ui 1))
+           (t
+            (setf (ui-completion-cycle ui) matches
+                  (ui-completion-cycle-index ui) 0)
+            (ui-set-input ui (completion-item-value (first matches))))))))))
+
+(defun ui-delete-char-backward (ui)
+  (let ((cursor (ui-input-cursor ui)))
+    (when (> cursor 0)
+      (let ((input (ui-input ui)))
+        (setf (ui-input ui)
+              (concat (subseq input 0 (1- cursor))
+                      (subseq input cursor))
+              (ui-input-cursor ui) (1- cursor))
+        (ui-reset-completion-cycle ui)))))
+
+(defun ui-delete-char-forward (ui)
+  (let ((input (ui-input ui))
+        (cursor (ui-input-cursor ui)))
+    (when (< cursor (length input))
+      (setf (ui-input ui)
+            (concat (subseq input 0 cursor)
+                    (subseq input (1+ cursor))))
+      (ui-reset-completion-cycle ui))))
+
+(defun ui-delete-word-backward (ui)
+  (let* ((input (ui-input ui))
+         (cursor (ui-input-cursor ui))
+         (position cursor))
+    (loop while (and (> position 0)
+                     (char= (char input (1- position)) #\Space))
+          do (decf position))
+    (loop while (and (> position 0)
+                     (not (char= (char input (1- position)) #\Space)))
+          do (decf position))
+    (when (< position cursor)
+      (setf (ui-input ui)
+            (concat (subseq input 0 position)
+                    (subseq input cursor))
+            (ui-input-cursor ui) position)
+      (ui-reset-completion-cycle ui))))
+
+(defun ui-insert-char (ui character)
+  (let* ((input (ui-input ui))
+         (cursor (ui-input-cursor ui)))
+    (setf (ui-input ui)
+          (concat (subseq input 0 cursor)
+                  (string character)
+                  (subseq input cursor))
+          (ui-input-cursor ui) (1+ cursor))
+    (ui-reset-completion-cycle ui)))
+
+(defun ui-scroll-conversation (ui delta)
+  (let* ((width (max 20 (ui-width ui)))
+         (lines (length (ui-visual-lines ui width)))
+         (body-height (max 1 (- (ui-height ui) 3)))
+         (max-offset (max 0 (- lines body-height))))
+    (setf (ui-scroll-offset ui)
+          (max 0 (min max-offset (+ (ui-scroll-offset ui) delta))))))
+
+(defun ui-toggle-thinking-expanded (ui)
+  (setf (ui-thinking-expanded ui) (not (ui-thinking-expanded ui)))
+  (ui-render ui)
+  (ui-thinking-expanded ui))
+
+(defun ui-set-history (ui history)
+  (setf (ui-message-history ui) (copy-list history)
+        (ui-message-history-index ui) nil
+        (ui-message-history-draft ui) nil))
+
+(defun ui-history-navigate (ui direction)
+  (let* ((history (ui-message-history ui))
+         (length (length history))
+         (index (ui-message-history-index ui)))
+    (when (plusp length)
+      (cond
+        ((null index)
+         (when (< direction 0)
+           (let ((new-index (1- length)))
+             (setf (ui-message-history-draft ui) (ui-input ui)
+                   (ui-message-history-index ui) new-index)
+             (ui-set-input ui (nth new-index history))
+             (ui-reset-completion-cycle ui)
+             t)))
+        (t
+         (let ((new-index (+ index direction)))
+           (cond
+             ((< new-index 0)
+              (ui-set-input ui (nth 0 history))
+              (setf (ui-message-history-index ui) 0)
+              t)
+             ((>= new-index length)
+              (ui-set-input ui (or (ui-message-history-draft ui) ""))
+              (setf (ui-message-history-index ui) nil
+                    (ui-message-history-draft ui) nil)
+              t)
+             (t
+              (ui-set-input ui (nth new-index history))
+              (setf (ui-message-history-index ui) new-index)
+              (ui-reset-completion-cycle ui)
+              t))))))))
+
+;;;; Key reading
+
+(defun stdin-ready-p (timeout)
+  "Non-destructive readiness check for standard input. Check SBCL's buffered
+input first, then use the fd readiness syscall for raw TTY descriptors."
+  (or (not (null *pending-input-chars*))
+      (listen *standard-input*)
+      #+(and sbcl (not win32))
+      (handler-case
+          (let ((fd (sb-sys:fd-stream-fd *standard-input*)))
+            (not (null (sb-sys:wait-until-fd-usable fd :input timeout))))
+        (error () nil))
+      #-(and sbcl (not win32))
+      nil))
+
+(defun ui-char-available-p ()
+  (stdin-ready-p 0))
+
+(defun ui-read-raw-char (ui seconds)
+  (declare (ignore ui))
+  (or (dequeue-input-char)
+      (when (stdin-ready-p (or seconds 0))
+        (or (dequeue-input-char)
+            (read-char *standard-input* nil nil)))))
+
+(defun ui-read-escape-event (ui)
+  (let ((next (or (dequeue-input-char)
+                  (ui-read-raw-char ui 0.01))))
+    (cond
+      ((null next) :escape)
+      ((char= next #\[)
+       (let ((sequence
+               (let ((characters '()))
+                 (loop for character = (ui-read-raw-char ui 0.05)
+                       while character
+                       do (push character characters)
+                          when (or (<= #x40 (char-code character) #x7E))
+                            return (coerce (nreverse characters) 'string)))))
+         (cond
+           ((or (string= sequence "A") (string= sequence "OA")) :up)
+           ((or (string= sequence "B") (string= sequence "OB")) :down)
+           ((or (string= sequence "C") (string= sequence "OC")) :right)
+           ((or (string= sequence "D") (string= sequence "OD")) :left)
+           ((string= sequence "H") :home)
+           ((string= sequence "F") :end)
+           ((string= sequence "Z") :shift-tab)
+           ((string= sequence "5~") :page-up)
+           ((string= sequence "6~") :page-down)
+           ((string= sequence "15~") :f5)
+           ((string= sequence "1;5A") :ctrl-up)
+           ((string= sequence "1;5B") :ctrl-down)
+           ((string-prefix-p "<64;" sequence) :wheel-up)
+           ((string-prefix-p "<65;" sequence) :wheel-down)
+           (t :unknown))))
+      ((char= next #\O)
+       (let ((character (ui-read-raw-char ui 0.05)))
+         (cond
+           ((and character (char= character #\A)) :up)
+           ((and character (char= character #\B)) :down)
+           ((and character (char= character #\C)) :right)
+           ((and character (char= character #\D)) :left)
+           (t :unknown))))
+      (t (queue-input-char next) :escape))))
+
+(defun ui-read-key-event (ui)
+  (let ((character (or (dequeue-input-char)
+                       (read-char *standard-input* nil :eof))))
+    (cond
+      ((eq character :eof) :eof)
+      ((null character) :unknown)
+      ((char= character #\Escape) (ui-read-escape-event ui))
+      ((or (char= character #\Return) (char= character #\Newline)) :enter)
+      ((char= character #\Tab) :tab)
+      ((member (char-code character) '(8 127)) :backspace)
+      ((< (char-code character) 32)
+       (case (char-code character)
+         (1 :ctrl-a)
+         (3 :ctrl-c)
+         (4 :ctrl-d)
+         (5 :ctrl-e)
+         (12 :ctrl-l)
+         (14 :ctrl-n)
+         (16 :ctrl-p)
+         (21 :ctrl-u)
+         (23 :ctrl-w)
+         (otherwise :unknown)))
+      (t character))))
+
+;;;; Modal popups and settings window
+
+(defun ui-modal-close (ui)
+  (setf (ui-modal ui) nil)
+  (ui-render ui))
+
+(defun visible-pad (text width)
+  (let* ((visible (length (strip-ansi text)))
+         (clamped (if (> visible width)
+                      (truncate-string (strip-ansi text) width)
+                      text))
+         (visible (length (strip-ansi clamped))))
+    (concat clamped (make-string (max 0 (- width visible))
+                                 :initial-element #\Space))))
+
+(defun ui-box-modal (ui title content-lines width)
+  (let* ((inner (max 20 (- (min width (- width 2)) 4)))
+         (title-text (format nil " ~A " title))
+         (all-lines (list title-text))
+         (wrapped '()))
+    (dolist (line content-lines)
+      (if (string-empty-p line)
+          (push "" wrapped)
+          (dolist (piece (wrap-ansi-line line inner))
+            (push piece wrapped))))
+    (setf wrapped (nreverse wrapped))
+    (let* ((visible-width
+             (max (length title-text)
+                  (or (apply #'max 0 (mapcar (lambda (l) (length (strip-ansi l)))
+                                              wrapped))
+                      0)))
+           (box-width (min width (+ visible-width 4)))
+           (inner (max 1 (- box-width 4)))
+           (top (let* ((dashes (max 0 (- box-width (+ 3 (length title-text))))))
+                  (concat "╭─" (paint-role ui :accent title-text)
+                          (make-string dashes :initial-element #\─)
+                          "╮"))))
+      (cons
+       top
+       (append
+        (mapcar (lambda (line)
+                  (concat (paint-role ui :border "│ ")
+                          (paint-role ui :muted
+                                      (visible-pad line inner))
+                          (paint-role ui :border " │")))
+                wrapped)
+        (list (paint-role ui :border
+                          (concat "╰" (make-string (max 0 (- box-width 2))
+                                                   :initial-element #\─)
+                                  "╯"))))))))
+
+(defun ui-modal-render-lines (ui modal width screen-height)
+  (let* ((kind (ui-modal-kind modal))
+         (content '()))
+    (cond
+      ((eq kind :confirm)
+       (dolist (line (split-lines (strip-ansi (or (ui-modal-message modal) ""))))
+         (push line content))
+       (push "" content)
+       (let ((options (ui-modal-items modal)))
+         (loop for option in options
+               for index from 0
+               do (push (if (= index (ui-modal-selected modal))
+                            (paint-role ui :accent
+                                        (format nil "▸ [ ~A ]" option))
+                            (paint-role ui :muted
+                                        (format nil "  [ ~A ]" option)))
+                        content)))
+       (push "" content)
+       (push (paint-role ui :muted
+                         "←/→ select · Enter confirm · y allow · n deny · Esc cancel")
+             content))
+      ((eq kind :choose)
+       (when (and (ui-modal-message modal)
+                  (not (string-empty-p (ui-modal-message modal))))
+         (dolist (line (split-lines (strip-ansi (ui-modal-message modal))))
+           (push line content))
+         (push "" content))
+       (loop for option in (ui-modal-items modal)
+             for index from 0
+             do (let ((text (format nil "  ~D. ~A" (1+ index) option)))
+                  (push (if (= index (ui-modal-selected modal))
+                            (paint-role ui :accent (concat "▸ " text))
+                            (paint-role ui :muted text))
+                        content)))
+       (when (ui-modal-digit-buffer modal)
+         (push "" content)
+         (push (paint-role ui :accent
+                           (format nil "Selected index: ~A"
+                                   (ui-modal-digit-buffer modal)))
+               content))
+       (push "" content)
+       (push (paint-role ui :muted
+                         "↑/↓ or type index · Enter select · Esc cancel")
+             content))
+      ((eq kind :settings)
+       (let* ((specs (ui-modal-specs modal))
+              (count (length specs))
+              (selected (ui-modal-selected modal))
+              (max-rows 10)
+              (start (max 0 (- selected (1- max-rows)))))
+         (setf (ui-modal-scroll modal) start)
+         (when (plusp start)
+           (push (paint-role ui :muted "  ↑ more settings") content))
+         (loop for index from start below (min count (+ start max-rows))
+               for spec = (nth index specs)
+               for label = (or (getf spec :label) (getf spec :key))
+               for value = (funcall (getf spec :getter))
+               for line = (format nil "  ~A ~22A ~A"
+                                  (if (= index selected) "▸" " ")
+                                  label value)
+               do (push (if (= index selected)
+                            (paint-role ui :accent line)
+                            line)
+                        content))
+         (when (< (+ start max-rows) count)
+           (push (paint-role ui :muted "  ↓ more settings") content))
+         (push "" content)
+         (let ((selected-spec (nth selected specs)))
+           (when selected-spec
+             (push (paint-role ui :muted
+                               (format nil "~A" (or (getf selected-spec :description) "")))
+                   content)
+             (when (and (eq (getf selected-spec :kind) :choice)
+                        (getf selected-spec :options))
+               (push (paint-role
+                      ui :muted
+                      (format nil "Options: ~{~A~^ | ~}"
+                              (getf selected-spec :options)))
+                     content))
+             (when (ui-modal-editing-key modal)
+               (push (paint-role ui :accent
+                                 (format nil "Editing: ~A_" (ui-modal-edit-text modal)))
+                     content))))
+         (when (ui-modal-error-message modal)
+           (push (paint-role ui :error (ui-modal-error-message modal)) content))
+         (push "" content)
+         (push (paint-role ui :muted
+                           "↑/↓ navigate · ←/→ or Enter change · Esc close")
+               content))))
+    (when (and (eq kind :settings)
+               (ui-modal-editing-key modal))
+      (setf content (remove-if (lambda (line)
+                                 (search "Editing:" line))
+                               content)))
+    (let* ((max-content (max 1 (- screen-height 4)))
+           (content (if (> (length content) max-content)
+                        (subseq content 0 max-content)
+                        content))
+           (box (ui-box-modal ui (ui-modal-title modal) (nreverse content) width)))
+      box)))
+
+(defun ui-overlay-lines (rows modal-lines width)
+  (when modal-lines
+    (let* ((row-count (length rows))
+           (modal-height (length modal-lines))
+           (start (max 0 (floor (- row-count modal-height) 2)))
+           (max-width
+             (or (apply #'max 0 (mapcar (lambda (line)
+                                         (length (strip-ansi line)))
+                                       modal-lines))
+                 10))
+           (indent (max 0 (floor (- width max-width) 2)))
+           (rows-vector (coerce rows 'vector)))
+      (loop for line in modal-lines
+            for index from start
+            while (< index row-count)
+            do (setf (aref rows-vector index)
+                     (concat (make-string (min indent width)
+                                          :initial-element #\Space)
+                             line)))
+      (coerce rows-vector 'list))))
+
+(defun ui-run-confirm-modal (ui prompt-text)
+  (let ((previous-paused *watcher-paused*)
+        (modal (make-ui-modal
+                :kind :confirm
+                :title "Permission required"
+                :message prompt-text
+                :items '("Allow" "Deny")
+                :selected 1
+                :help "←/→ · Enter · y/n · Esc")))
+    (setf *watcher-paused* t
+          (ui-modal ui) modal)
+    (unwind-protect
+         (progn
+           (ui-render ui)
+           (loop
+             (let ((event (ui-read-key-event ui)))
+               (cond
+                 ((or (eq event :escape))
+                  (return nil))
+                 ((eq event :left)
+                  (setf (ui-modal-selected modal)
+                        (mod (1- (ui-modal-selected modal)) 2)))
+                 ((or (eq event :right) (eq event :tab))
+                  (setf (ui-modal-selected modal)
+                        (mod (1+ (ui-modal-selected modal)) 2)))
+                 ((eq event :enter)
+                  (return (zerop (ui-modal-selected modal))))
+                 ((and (characterp event)
+                       (member (char-downcase event) '(#\y #\n)))
+                  (return (char= (char-downcase event) #\y)))
+                 (t nil))
+               (ui-render ui))))
+      (setf *watcher-paused* previous-paused)
+      (ui-modal-close ui))))
+
+(defun ui-choose-list (ui title message options &key (initial 0))
+  "Fullscreen popup list chooser. Returns a zero-based index or NIL."
+  (when (and options (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+    (let* ((previous-paused *watcher-paused*)
+           (modal (make-ui-modal
+                   :kind :choose
+                   :title title
+                   :message message
+                   :items options
+                   :selected (min (max 0 (or initial 0)) (1- (length options)))
+                   :digit-buffer nil
+                   :help "↑/↓ · number · Enter · Esc")))
+      (setf *watcher-paused* t
+            (ui-modal ui) modal)
+      (unwind-protect
+           (progn
+             (ui-render ui)
+             (loop
+               (let ((event (ui-read-key-event ui)))
+                 (cond
+                   ((eq event :escape)
+                    (return nil))
+                   ((eq event :enter)
+                    (let ((buffer (ui-modal-digit-buffer modal)))
+                      (if (and buffer (plusp (length buffer)))
+                          (let ((index (1- (or (ignore-errors
+                                                (parse-integer buffer))
+                                               0))))
+                            (when (<= 0 index (1- (length options)))
+                              (return index)))
+                          (return (ui-modal-selected modal)))))
+                   ((eq event :up)
+                    (setf (ui-modal-selected modal)
+                          (mod (1- (ui-modal-selected modal)) (length options))
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :down)
+                    (setf (ui-modal-selected modal)
+                          (mod (1+ (ui-modal-selected modal)) (length options))
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :backspace)
+                    (let ((buffer (or (ui-modal-digit-buffer modal) "")))
+                      (setf (ui-modal-digit-buffer modal)
+                            (if (plusp (length buffer))
+                                (subseq buffer 0 (1- (length buffer)))
+                                nil))))
+                   ((and (characterp event) (digit-char-p event))
+                    (let ((buffer (concat (or (ui-modal-digit-buffer modal) "")
+                                          (string event))))
+                      (setf (ui-modal-digit-buffer modal) buffer)
+                      (let ((index (1- (or (ignore-errors (parse-integer buffer)) 0))))
+                        (when (<= 0 index (1- (length options)))
+                          (setf (ui-modal-selected modal) index)))))
+                   (t nil))
+                 (ui-render ui))))
+        (setf *watcher-paused* previous-paused)
+        (ui-modal-close ui)))))
+
+(defun ui-run-settings-modal (ui specs &key on-change)
+  "Interactive settings popup. SPECS is a list of plists with :key :label :kind
+:options :description :getter :setter. Returns T when any value changed."
+  (when (and specs (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+    (let* ((previous-paused *watcher-paused*)
+           (modal (make-ui-modal
+                   :kind :settings
+                   :title "Settings"
+                   :specs specs
+                   :selected 0
+                   :scroll 0
+                   :help "↑/↓ · ←/→ · Enter · Esc"))
+           (changed nil))
+      (setf *watcher-paused* t
+            (ui-modal ui) modal)
+      (labels ((selected-spec ()
+                 (nth (ui-modal-selected modal) specs))
+               (apply-setting (spec value)
+                 (handler-case
+                     (progn
+                       (funcall (getf spec :setter) value)
+                       (setf (ui-modal-error-message modal) nil
+                             changed t)
+                       (when on-change
+                         (funcall on-change (getf spec :key))))
+                   (common-harness-error (condition)
+                     (setf (ui-modal-error-message modal)
+                           (common-harness-error-message condition)))))
+               (cycle-choice (spec direction)
+                 (let* ((options (getf spec :options))
+                        (current (funcall (getf spec :getter)))
+                        (index (or (position current options :test #'string-equal) 0))
+                        (new-value (nth (mod (+ index direction) (length options))
+                                        options)))
+                   (apply-setting spec new-value)))
+               (toggle-boolean (spec)
+                 (let ((current (funcall (getf spec :getter))))
+                   (apply-setting spec
+                                  (if (string-equal current "on") "off" "on")))))
+        (unwind-protect
+             (progn
+               (ui-render ui)
+               (loop
+                 (let ((event (ui-read-key-event ui)))
+                   (cond
+                     ((or (eq event :escape)
+                          (and (characterp event)
+                               (char= (char-downcase event) #\q)
+                               (null (ui-modal-editing-key modal))))
+                      (return))
+                     ((ui-modal-editing-key modal)
+                      (cond
+                        ((eq event :enter)
+                         (let ((spec (selected-spec)))
+                           (apply-setting spec (ui-modal-edit-text modal))
+                           (setf (ui-modal-editing-key modal) nil
+                                 (ui-modal-edit-text modal) "")))
+                        ((eq event :escape)
+                         (setf (ui-modal-editing-key modal) nil
+                               (ui-modal-edit-text modal) ""))
+                        ((eq event :backspace)
+                         (let ((text (ui-modal-edit-text modal)))
+                           (when (plusp (length text))
+                             (setf (ui-modal-edit-text modal)
+                                   (subseq text 0 (1- (length text)))))))
+                        ((and (characterp event)
+                              (>= (char-code event) 32))
+                         (setf (ui-modal-edit-text modal)
+                               (concat (ui-modal-edit-text modal)
+                                       (string event))))))
+                     ((or (eq event :up)
+                          (and (characterp event)
+                               (char= (char-downcase event) #\k)))
+                      (setf (ui-modal-selected modal)
+                            (max 0 (1- (ui-modal-selected modal)))))
+                     ((or (eq event :down)
+                          (and (characterp event)
+                               (char= (char-downcase event) #\j)))
+                      (setf (ui-modal-selected modal)
+                            (min (1- (length specs))
+                                 (1+ (ui-modal-selected modal)))))
+                     ((eq event :home)
+                      (setf (ui-modal-selected modal) 0))
+                     ((eq event :end)
+                      (setf (ui-modal-selected modal) (1- (length specs))))
+                     ((eq event :enter)
+                      (let* ((spec (selected-spec))
+                             (kind (getf spec :kind)))
+                        (cond
+                          ((eq kind :boolean) (toggle-boolean spec))
+                          ((eq kind :choice) (cycle-choice spec 1))
+                          ((member kind '(:integer :string) :test #'eq)
+                           (setf (ui-modal-editing-key modal) (getf spec :key)
+                                 (ui-modal-edit-text modal)
+                                 (funcall (getf spec :getter)))))))
+                     ((or (eq event :right)
+                          (and (characterp event) (char= event #\Space)))
+                      (let ((spec (selected-spec)))
+                        (cond
+                          ((eq (getf spec :kind) :boolean) (toggle-boolean spec))
+                          ((eq (getf spec :kind) :choice) (cycle-choice spec 1)))))
+                     ((eq event :left)
+                      (let ((spec (selected-spec)))
+                        (cond
+                          ((eq (getf spec :kind) :boolean) (toggle-boolean spec))
+                          ((eq (getf spec :kind) :choice) (cycle-choice spec -1)))))
+                     (t nil))
+                   (ui-render ui))))
+          (setf *watcher-paused* previous-paused)
+          (ui-modal-close ui)
+          changed)))))
+
+(defun ui-confirm (ui prompt-text)
+  (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+      (ui-run-confirm-modal ui prompt-text)
+      (let ((line (ui-read-line
+                   ui
+                   :prompt (format nil "~A [y/N] " (strip-ansi prompt-text)))))
+        (and (stringp line)
+             (member (string-downcase (trim-string line)) '("y" "yes")
+                     :test #'string=)))))
+
+;;;; Fullscreen input with completion, history, scrolling, and Ctrl+E
+
+(defun ui-read-raw-line (ui prompt completion-enabled-p)
+  (setf (ui-input ui) ""
+        (ui-input-cursor ui) 0
+        (ui-input-label ui) prompt
+        (ui-input-active-p ui) t
+        (ui-completion-enabled-p ui) completion-enabled-p
+        (ui-completion-matches ui) nil
+        (ui-message-history-index ui) nil
+        (ui-message-history-draft ui) nil)
+  (ui-reset-completion-cycle ui)
+  (ui-update-completions ui)
+  (ui-render ui)
+  (unwind-protect
+       (loop
+         (let ((event (ui-read-key-event ui)))
+           (cond
+             ((eq event :eof)
+              (return :eof))
+             ((eq event :enter)
+              (let ((line (ui-input ui)))
+                (setf (ui-input ui) ""
+                      (ui-input-cursor ui) 0
+                      (ui-input-label ui) nil
+                      (ui-completion-enabled-p ui) nil
+                      (ui-completion-matches ui) nil)
+                (ui-reset-completion-cycle ui)
+                (return line)))
+             ((eq event :escape)
+              (if (string-empty-p (ui-input ui))
+                  (return :interrupt)
+                  (progn
+                    (setf (ui-input ui) ""
+                          (ui-input-cursor ui) 0)
+                    (ui-reset-completion-cycle ui))))
+             ((eq event :f5)
+              (return :retry))
+             ((eq event :tab)
+              (ui-complete-input ui))
+             ((eq event :up)
+              (cond
+                ((or (ui-completion-cycle ui)
+                     (ui-completion-matches ui))
+                 (ui-cycle-completion ui -1))
+                ((ui-history-navigate ui -1))
+                (t (ui-scroll-conversation ui 3))))
+             ((eq event :down)
+              (cond
+                ((or (ui-completion-cycle ui)
+                     (ui-completion-matches ui))
+                 (ui-cycle-completion ui 1))
+                ((ui-history-navigate ui 1))
+                (t (ui-scroll-conversation ui -3))))
+             ((or (eq event :page-up) (eq event :wheel-up))
+              (ui-scroll-conversation ui 10))
+             ((or (eq event :page-down) (eq event :wheel-down))
+              (ui-scroll-conversation ui -10))
+             ((eq event :ctrl-up)
+              (ui-scroll-conversation ui 3))
+             ((eq event :ctrl-down)
+              (ui-scroll-conversation ui -3))
+             ((eq event :left)
+              (setf (ui-input-cursor ui)
+                    (max 0 (1- (ui-input-cursor ui)))))
+             ((eq event :right)
+              (setf (ui-input-cursor ui)
+                    (min (length (ui-input ui))
+                         (1+ (ui-input-cursor ui)))))
+             ((eq event :home)
+              (setf (ui-input-cursor ui) 0))
+             ((eq event :end)
+              (setf (ui-input-cursor ui) (length (ui-input ui))))
+             ((eq event :backspace)
+              (ui-delete-char-backward ui))
+             ((eq event :ctrl-c)
+              (setf (ui-input ui) ""
+                    (ui-input-cursor ui) 0)
+              (ui-reset-completion-cycle ui))
+             ((eq event :ctrl-d)
+              (if (string-empty-p (ui-input ui))
+                  (return :eof)
+                  (ui-delete-char-forward ui)))
+             ((eq event :ctrl-a)
+              (setf (ui-input-cursor ui) 0))
+             ((eq event :ctrl-e)
+              (ui-toggle-thinking-expanded ui))
+             ((eq event :ctrl-l)
+              (ui-render ui))
+             ((eq event :ctrl-p)
+              (ui-history-navigate ui -1))
+             ((eq event :ctrl-n)
+              (ui-history-navigate ui 1))
+             ((eq event :ctrl-u)
+              (setf (ui-input ui) ""
+                    (ui-input-cursor ui) 0)
+              (ui-reset-completion-cycle ui))
+             ((eq event :ctrl-w)
+              (ui-delete-word-backward ui))
+             ((and (characterp event)
+                   (>= (char-code event) 32)
+                   (/= (char-code event) 127))
+              (ui-insert-char ui event))))
+         (ui-update-completions ui)
+         (ui-render ui))
+    (setf (ui-input-active-p ui) nil
+          (ui-completion-enabled-p ui) nil
+          (ui-completion-matches ui) nil
+          (ui-input-label ui) nil)
+    (ui-render ui)))
+
+(defun ui-read-line (ui &key prompt completion-enabled-p)
+  "Read a line of input. In fullscreen raw mode uses the key-event editor;
+otherwise uses canonical read-line."
+  (cond
+    ((and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+     (ui-read-raw-line ui prompt completion-enabled-p))
+    ((ui-fullscreen-p ui)
+     (setf (ui-input ui) ""
+           (ui-input-cursor ui) 0
+           (ui-input-label ui) prompt
+           (ui-input-active-p ui) t)
+     (ui-render ui)
+     (unwind-protect
+          (let ((line (read-line *standard-input* nil :eof)))
+            (setf (ui-input ui) ""
+                  (ui-input-cursor ui) 0)
+            line)
+       (setf (ui-input-active-p ui) nil
+             (ui-input-label ui) nil)
+       (ui-render ui)))
+    (prompt
+     (ui-fresh-line ui)
+     (ui-write ui "~A" prompt)
+     (read-line *standard-input* nil :eof))
+    (t
+     (ui-prompt ui)
+     (read-line *standard-input* nil :eof))))
+
+;;;; Fullscreen renderer
+
+(defun ui-set-busy (ui busy)
+  (setf (ui-busy-p ui) (and busy t))
+  (when (and (ui-fullscreen-p ui)
+             (ui-raw-mode-p ui)
+             (settings-terminal-progress (ui-settings ui)))
+    (ignore-errors
+      (ui-write-raw ui
+                    (if busy
+                        (format nil "~C]9;4;3~C" #\Escape #\Bell)
+                        (format nil "~C]9;4;0~C" #\Escape #\Bell)))))
+  (ui-render ui))
+
+(defun ui-render (ui)
+  (when (and (ui-fullscreen-p ui) (not (ui-rendering-p ui)))
+    (let ((*print-pretty* nil))
+      (setf (ui-rendering-p ui) t)
+      (unwind-protect
+           (let* ((height (max 6 (ui-height ui)))
+                  (width (max 20 (ui-width ui)))
+                  (max-completion (max 0 (min 6 (- height 6))))
+                  (completion-lines
+                    (ui-completion-display-lines ui width max-completion))
+                  (body-height (max 1 (- height 3 (length completion-lines))))
+                  (visual-lines (ui-visual-lines ui width))
+                  (total (length visual-lines))
+                  (max-offset (max 0 (- total body-height)))
+                  (offset (min (max 0 (ui-scroll-offset ui)) max-offset))
+                  (end (max 0 (- total offset)))
+                  (start (max 0 (- end body-height)))
+                  (body-lines (subseq visual-lines start end))
+                  (scroll-label (if (plusp offset)
+                                    (format nil " · scroll +~D" offset)
+                                    ""))
+                  (header
+                    (paint-role ui :border
+                                (strip-ansi
+                                 (truncate-string
+                                  (format nil "~A · ~A~A"
+                                          +release-name+
+                                          (settings-workspace-line)
+                                          scroll-label)
+                                  width))))
+                  (status (ui-status-bar-render ui width))
+                  (input-line nil)
+                  (cursor-column 1))
+             (multiple-value-setq (input-line cursor-column)
+               (ui-input-render-values ui width))
+             (let ((rows (list header)))
+               (loop for line in body-lines
+                     do (push line rows))
+               (loop repeat (- body-height (length body-lines))
+                     do (push "" rows))
+               (dolist (line completion-lines)
+                 (push line rows))
+               (push (paint-role ui :input input-line) rows)
+               (push status rows)
+               (setf rows (nreverse rows))
+               (let ((modal-lines
+                       (when (ui-modal ui)
+                         (ui-modal-render-lines ui (ui-modal ui) width height))))
+                 (when modal-lines
+                   (setf rows (ui-overlay-lines rows modal-lines width))))
+               (let ((out (make-string-output-stream)))
+                 (write-string (format nil "~C[H" #\Escape) out)
+                 (loop for row in rows
+                       for row-number from 1
+                       do (format out "~C[~D;1H~A~C[K"
+                                  #\Escape row-number row #\Escape))
+                 (if (ui-input-active-p ui)
+                     (format out "~C[?25h~C[~D;~DH"
+                             #\Escape #\Escape height cursor-column)
+                     (format out "~C[?25l" #\Escape))
+                 (ui-write-raw ui (get-output-stream-string out)))))
+        (setf (ui-rendering-p ui) nil)))))
+
+;;;; Prompts and lists
+
+(defun ui-skill-list (ui skills)
+  (if skills
+      (progn
+        (ui-info ui "Skills:")
+        (dolist (skill skills)
+          (ui-write ui "  ~A ~A~%"
+                    (paint ui (strip-ansi (skill-name skill)) "1")
+                    (paint ui (strip-ansi
+                               (format nil "— ~A" (skill-description skill)))
+                           "2"))))
+      (ui-info ui "No skills loaded.")))
+
+(defun ui-identity (ui)
+  (let ((settings (ui-settings ui)))
+    (ui-info ui "User label: ~A" (settings-identity-user settings))
+    (ui-info ui "Assistant label: ~A" (settings-identity-assistant settings))))
