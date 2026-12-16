@@ -104,21 +104,21 @@
 
 (defun current-executable-path ()
   "Best-effort path to the running executable (NIL in source/script mode)."
-  (let ((argv0 (let ((symbol (find-symbol "ARGV0" "UIOP")))
-                 (when (and symbol (fboundp symbol))
-                   (ignore-errors (funcall symbol))))))
-    (or (and argv0
-             (not (string-empty-p (uiop:native-namestring argv0)))
-             (probe-file argv0))
-        (let* ((argv (ignore-errors
-                        (symbol-value (find-symbol "*POSIX-ARGV*" "SB-EXT"))))
-               (first (first argv)))
-          (and (stringp first)
-               (let ((path (probe-file first)))
-                 (and path
-                      (search "common-harness"
-                              (string-downcase (file-namestring path)))
-                      path)))))))
+  (unless *source-root*
+    (let ((argv0 (let ((symbol (find-symbol "ARGV0" "UIOP")))
+                   (when (and symbol (fboundp symbol))
+                     (ignore-errors (funcall symbol))))))
+      (or (and argv0
+               (not (string-empty-p (uiop:native-namestring argv0)))
+               (probe-file argv0))
+          (let* ((argv (ignore-errors
+                          (symbol-value (find-symbol "*POSIX-ARGV*" "SB-EXT"))))
+                 (first (first argv)))
+            (and (stringp first)
+                 (let ((path (probe-file first)))
+                   (and path
+                        (not (uiop:directory-exists-p path))
+                        path))))))))
 
 (defun source-checkout-root ()
   (cond
