@@ -32,12 +32,12 @@ function Get-HostArch {
 
 function Get-CommonHarnessVersion {
     param([string]$Root)
-    $asd = Join-Path $Root "common-harness.asd"
-    $text = Get-Content -Raw -Path $asd
-    if ($text -match ':version\s+"([^"]+)"') {
+    $settings = Join-Path $Root "src/settings.lisp"
+    $text = Get-Content -Raw -Path $settings
+    if ($text -match '\(defparameter\s+\+version\+\s+"([^"]+)"') {
         return $Matches[1]
     }
-    throw "Could not read :version from $asd"
+    throw "Could not read +version+ from $settings"
 }
 
 function Resolve-SbclPath {

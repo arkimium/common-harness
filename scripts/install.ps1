@@ -18,7 +18,7 @@ when it does not already exist.
 Options:
   -Prefix DIR      Install prefix; binary goes to DIR\bin (default: LOCALAPPDATA\Programs\common-harness)
   -ConfigDir DIR   Config directory (default: COMMON_HARNESS_CONFIG_DIR or APPDATA\common-harness)
-  -Source DIR      Directory containing common-harness.exe
+  -Source DIR      Directory containing cm.exe
   -NoConfig        Install only the executable
   -Help            Show this help
 "@
@@ -26,7 +26,7 @@ Options:
 }
 
 $scriptDir = $PSScriptRoot
-$hasPackageBinary = ((Test-Path (Join-Path $scriptDir "common-harness.exe")) -or (Test-Path (Join-Path $scriptDir "common-harness")))
+$hasPackageBinary = ((Test-Path (Join-Path $scriptDir "cm.exe")) -or (Test-Path (Join-Path $scriptDir "cm")) -or (Test-Path (Join-Path $scriptDir "common-harness.exe")) -or (Test-Path (Join-Path $scriptDir "common-harness")))
 if ($hasPackageBinary) {
     $defaultSource = $scriptDir
     $assetDir = $scriptDir
@@ -61,18 +61,25 @@ if (-not (Test-Path $sourceDir)) {
     throw "build output directory not found: $sourceDir (run scripts\build.ps1 first)"
 }
 
-$binName = "common-harness.exe"
-if (-not (Test-Path (Join-Path $sourceDir $binName))) {
-    if (Test-Path (Join-Path $sourceDir "common-harness")) {
-        $binName = "common-harness"
-    } else {
-        throw "no built executable in $sourceDir (run scripts\build.ps1 first)"
-    }
+$binName = "cm.exe"
+$sourceBinary = $null
+if (Test-Path (Join-Path $sourceDir $binName)) {
+    $sourceBinary = Join-Path $sourceDir $binName
+} elseif (Test-Path (Join-Path $sourceDir "cm")) {
+    $binName = "cm"
+    $sourceBinary = Join-Path $sourceDir "cm"
+} elseif (Test-Path (Join-Path $sourceDir "common-harness.exe")) {
+    $sourceBinary = Join-Path $sourceDir "common-harness.exe"
+} elseif (Test-Path (Join-Path $sourceDir "common-harness")) {
+    $binName = "cm"
+    $sourceBinary = Join-Path $sourceDir "common-harness"
+} else {
+    throw "no built executable in $sourceDir (run scripts\build.ps1 first)"
 }
 
 $binDir = Join-Path $Prefix "bin"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-Copy-Item -Force (Join-Path $sourceDir $binName) (Join-Path $binDir $binName)
+Copy-Item -Force $sourceBinary (Join-Path $binDir $binName)
 Write-Host "Installed executable: $(Join-Path $binDir $binName)"
 
 if (-not $NoConfig) {
@@ -113,6 +120,6 @@ if ($userPath) {
     }
 }
 if (-not $onPath) {
-    Write-Host "Add $binDir to your user PATH to run common-harness from any directory:"
+    Write-Host "Add $binDir to your user PATH to run cm from any directory:"
     Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"$binDir;`$env:Path`", 'User')"
 }

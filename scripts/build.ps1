@@ -39,7 +39,9 @@ $sbclPath = $cfg["COMMON_HARNESS_SBCL"]
 $dist = Join-Path $Root "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $os = $cfg["COMMON_HARNESS_OS"]
-$binName = if ($os -eq "windows") { "common-harness.exe" } else { "common-harness" }
+$binName = if ($os -eq "windows") { "cm.exe" } else { "cm" }
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dist "cm")
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dist "cm.exe")
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dist "common-harness")
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dist "common-harness.exe")
 

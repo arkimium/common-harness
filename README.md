@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.2 - NASCENCE** is a coding-agent harness written in Common
+**Common Harness v0.0.2-patch1 - NASCENCE** is a coding-agent harness written in Common
 Lisp. It provides a fullscreen terminal chat loop with live slash-command and
 option completion, streaming thought/tool transcripts, ESC interruption and F5
 retry, file/search/shell tools, built-in and custom agents, API-key login with
@@ -30,6 +30,8 @@ arm64, x86, arm, ppc64, riscv64, etc. as supported by your SBCL build).
 cd common-harness
 export DEEPSEEK_API_KEY=...
 sbcl --script run.lisp
+# or, after building/installing:
+cm
 ```
 
 or:
@@ -42,8 +44,8 @@ Build the standalone executable release:
 
 ```sh
 make release
-./dist/common-harness --version
-# Common Harness v0.0.2 - NASCENCE
+./dist/cm --version
+# Common Harness v0.0.2-patch1 - NASCENCE
 ```
 
 ### Cross-platform build, config, compile, and install scripts
@@ -77,11 +79,11 @@ Options and defaults:
 - `build.sh`/`build.ps1` compile, run `build.lisp` with
   `sb-ext:save-lisp-and-die` (`:save-runtime-options t` so `--version`/`--help`
   reach the app), and package:
-  - `dist/common-harness` (Unix) or `dist/common-harness.exe` (Windows)
-  - `dist/release/common-harness-<version>-<os>-<arch>/` with executable,
+  - `dist/cm` (Unix) or `dist/cm.exe` (Windows)
+  - `dist/release/common-harness-<version>-<os>-<arch>/` with `cm` and
     `settings.example.json`, `README.md`, example skill, and installer
   - `.tar.gz` on POSIX, `.zip` on Windows
-- `install.sh`/`install.ps1` copy the executable to `<prefix>/bin` (defaults:
+- `install.sh`/`install.ps1` copy `cm`/`cm.exe` to `<prefix>/bin` (defaults:
   `~/.local/bin` or `%LOCALAPPDATA%\Programs\common-harness\bin`), create
   `<config>/settings.json` only if missing, and install the example
   `code-review` skill when absent. They never overwrite existing settings.
@@ -116,10 +118,11 @@ Provider selection and model can also come from `COMMON_HARNESS_PROVIDER`,
 Interactive sessions on a TTY open a fullscreen alternate-screen UI with
 clearly separated regions:
 
-- top header: `Common Harness v0.0.2 - NASCENCE · Workspace: {path}`;
-- scrollable transcript with distinct bordered blocks for the `skill0` welcome,
-  user messages, assistant prose, thinking blocks, tool/commands, shell output,
-  notices, warnings, and errors;
+- top header: `Common Harness v0.0.2-patch1 - NASCENCE · Workspace: {path}`;
+- a `skills: ...` line and `/help commands · Tab completes · Ctrl+E expand · quit` hint;
+- scrollable transcript with distinct bordered blocks for user messages,
+  assistant prose, thinking blocks, tool/commands, shell output, notices,
+  warnings, and errors;
 - completion panel while typing `/`, `!`, or command arguments;
 - input box (above the info bar);
 - bottom information bar with provider/model/thinking/speed on the far left and
@@ -128,10 +131,12 @@ clearly separated regions:
   deepseek/deepseek-flash • high • fast                    1.5K/128K $0.005523
   ```
 
-The default built-in skill is `skill0`:
+The default built-in skill is `skill0`. Its instructions tell the model to
+introduce itself with:
 `I am Common Harness, an automated AI programming harness built with Common Lisp. How can I help you?`
-It is always available through `/skills`, `/skill skill0`, and the `skill`
-tool.
+The TUI shows only `skills: skill0` (and other loaded names); the skill content
+is not rendered in the banner or `/skill skill0`. It is always available to the
+model through the `skill` tool and the system prompt.
 
 Thought content and tool commands are rendered in their own blocks, separate
 from assistant prose. `Ctrl+E` toggles expansion of thinking and tool details;
@@ -174,10 +179,11 @@ Settings use general programming defaults: `theme=nascence`,
 Non-TTY/piped runs keep plain line output. The interactive banner in that mode is:
 
 ```text
-Common Harness v0.0.2 - NASCENCE
+Common Harness v0.0.2-patch1 - NASCENCE
 Workspace: /home/celinina/Projects/common-harness
 Model: deepseek/deepseek-v4-pro in expert with high thinking
-skill0: I am Common Harness, an automated AI programming harness built with Common Lisp. How can I help you?
+skills: skill0
+/help commands · Tab completes · Ctrl+E expand · quit
 ```
 
 The fallback model line is
@@ -697,6 +703,7 @@ of terminating the session.
 ## CLI options
 
 ```text
+Usage: cm [options]
 --provider NAME       select a provider
 --model ID            override the model
 --agent NAME          built-in or custom agent (expert, planner, general, ...)
@@ -707,6 +714,7 @@ of terminating the session.
 --skills-dir PATH     add a skills directory (repeatable)
 --prompt TEXT, -p     run one prompt and exit
 --no-color            disable ANSI color
+--resume-file PATH    resume an internal restart snapshot
 --help, -h            show help
 --version, -v         show version
 ```
@@ -740,6 +748,7 @@ sent literally with one slash removed.
 | `/clear` | Clear all dialogs and saved session files |
 | `/copyright` | Print the AGPL-v3.0 copyright and warranty notice |
 | `/update [check]` | Check GitHub for a newer release and apply it from the release binary/source |
+| `/restart` | Re-exec the harness while keeping the current session and conversation |
 | `/reload` | Reload settings, credentials, and skills, keeping the conversation |
 | `/wq` | Exit |
 | `!COMMAND` | Run a local POSIX shell or PowerShell command (Tab completes executables/paths) |
@@ -765,9 +774,11 @@ and without adding to the model conversation context:
   and timeouts are reported.
 - Use `@TEXT` to send text to the model without command parsing (for example
   `@!literal` sends `!literal`); `!` always starts a local shell command.
-- Completion: `!` shows a shell-mode hint, `!prefix` completes executable names
-  from `PATH`, and `!command prefix` completes files and directories from the
-  current working directory. `Tab` completes/cycles and `Up`/`Down` cycle
+- Completion: `!` shows a shell-specific hint; `!prefix` completes shell
+  builtins/cmdlets/aliases for the active shell (POSIX shell, non-POSIX cmd.exe,
+  or PowerShell) plus executable names from `PATH`; `!command prefix` completes
+  files and directories from the current working directory. `Tab`
+  completes/cycles and `Up`/`Down` cycle
   candidates. Slash commands also complete their parameters (`/thinking
   low|high|max`, `/switch <agent>`, `/login <provider>`, `/logout <provider>`,
   `/permissions <mode>`, `/settings <subcommand>`, ...).
@@ -789,7 +800,7 @@ The same text is available in the TUI with `/copyright`.
 
 ```text
 run.lisp              ASDF loader + argv
-build.lisp            release executable builder (dist/common-harness)
+build.lisp            release executable builder (dist/cm)
 common-harness.asd    ASDF system definition
 src/package.lisp      package
 src/util.lisp         conditions, strings, paths, ANSI sanitization
@@ -898,7 +909,13 @@ The integration test verifies:
   enabled thoughts start collapsed but can still be revealed.
 - `/update` requires network access to GitHub, `curl`, and `tar`; it replaces
   the running executable or source checkout after downloading the latest
-  release. GitHub OAuth is not implemented; `/login` uses API keys only.
+  release. `/update` applies a downloaded/staged update and `/restart` relaunches
+  it while preserving the conversation. GitHub OAuth is not implemented;
+  `/login` uses API keys only.
+- Startup performs a background update check (disable with
+  `COMMON_HARNESS_NO_UPDATE_CHECK=1`). Current versions show nothing; newer
+  releases use a popup, download with a fixed progress line after consent, and
+  prompt to apply with `/update`.
 - Settings/theme popups and interactive model selection require the fullscreen
   raw TUI; piped/non-TTY runs use line prompts and printed settings.
 - PowerShell transport requires `pwsh`/`powershell` on the machine; Windows

@@ -14,6 +14,23 @@
   "Optional test hook returning a release plist instead of calling GitHub.")
 (defvar *update-applier* nil
   "Optional test hook overriding the apply step of /update.")
+(defvar *staged-update* nil
+  "A downloaded update awaiting /update: plist with :release :archive :asset.")
+(defvar *update-progress-callback* nil
+  "Optional callback invoked during manual downloads with (bytes total).")
+(defvar *update-events* nil
+  "Queue of background update events consumed by the UI thread.")
+(defvar *update-processing-p* nil)
+(defvar *update-notified-versions* nil)
+#+sb-thread
+(defvar *update-events-lock*
+  (sb-thread:make-mutex :name "common-harness-update-events"))
+
+(defun github-api-base ()
+  (let ((override (uiop:getenv "COMMON_HARNESS_UPDATE_API_BASE")))
+    (if (and override (not (string-empty-p override)))
+        (string-right-trim "/" override)
+        +github-api-base+)))
 
 (defun version-components (version)
   (let* ((clean (string-left-trim "vV" (trim-string (or version ""))))
@@ -22,6 +39,17 @@
     (mapcar (lambda (part)
               (or (ignore-errors (parse-integer part)) 0))
             parts)))
+
+(defun version-patch-number (version)
+  "Return the number in a -patchN suffix, or 0 when there is no patch suffix."
+  (let* ((clean (string-left-trim "vV" (trim-string (or version ""))))
+         (dash (position #\- clean)))
+    (if (null dash)
+        0
+        (let ((suffix (string-downcase (subseq clean (1+ dash)))))
+          (if (string-prefix-p "patch" suffix)
+              (or (ignore-errors (parse-integer (subseq suffix 5))) 0)
+              0)))))
 
 (defun compare-versions (left right)
   (let* ((left-parts (version-components left))
@@ -33,7 +61,12 @@
           do (cond
                ((< a b) (return-from compare-versions -1))
                ((> a b) (return-from compare-versions 1))))
-    0))
+    (let ((left-patch (version-patch-number left))
+          (right-patch (version-patch-number right)))
+      (cond
+        ((< left-patch right-patch) -1)
+        ((> left-patch right-patch) 1)
+        (t 0)))))
 
 (defun release-version-from-tag (tag)
   (string-left-trim "vV" (trim-string (or tag ""))))
@@ -50,8 +83,8 @@
 (defun fetch-latest-release ()
   "Fetch the latest release from the upstream GitHub repository."
   (let* ((url (format nil "~A/repos/~A/~A/releases/latest"
-                      +github-api-base+ +github-owner+ +github-repo+))
-         (value (http-get-json url (github-auth-headers) :idle-timeout 20)))
+                      (github-api-base) +github-owner+ +github-repo+))
+         (value (http-get-json url (github-auth-headers) :idle-timeout 10)))
     (unless (hash-table-p value)
       (error 'common-harness-error
              :message "GitHub release response was not an object."))
@@ -96,7 +129,8 @@
   (let ((platform (platform-tag)))
     (loop for asset in (getf release :assets)
           for name = (getf asset :name)
-          when (and (string-prefix-p "common-harness-" name)
+            when (and (or (string-prefix-p "common-harness-" name)
+                          (string-prefix-p "cm-" name))
                     (search platform name)
                     (or (string-suffix-p ".tar.gz" name)
                         (string-suffix-p ".zip" name)))
@@ -111,14 +145,23 @@
       (or (and argv0
                (not (string-empty-p (uiop:native-namestring argv0)))
                (probe-file argv0))
+          #+linux
+          (handler-case
+              (let ((path (truename "/proc/self/exe")))
+                (and path (not (uiop:directory-exists-p path)) path))
+            (error () nil))
           (let* ((argv (ignore-errors
                           (symbol-value (find-symbol "*POSIX-ARGV*" "SB-EXT"))))
-                 (first (first argv)))
-            (and (stringp first)
-                 (let ((path (probe-file first)))
-                   (and path
-                        (not (uiop:directory-exists-p path))
-                        path))))))))
+                 (first (first argv))
+                 (name (and (stringp first)
+                            (file-namestring first))))
+            (and first
+                 (or (let ((path (probe-file first)))
+                       (and path
+                            (not (uiop:directory-exists-p path))
+                            path))
+                     (and name (find-executable name))
+                     (find-executable "cm"))))))))
 
 (defun source-checkout-root ()
   (cond
@@ -127,41 +170,147 @@
      (uiop:ensure-directory-pathname (uiop:getcwd)))
     (t nil)))
 
-(defun download-file (url destination)
-  (let* ((curl (uiop:native-namestring (find-executable "curl")))
-         (arguments (list curl
-                          "--location"
-                          "--fail"
-                          "--silent"
-                          "--show-error"
-                          "--connect-timeout" "20"
-                          "--max-time" "300"
-                          "--output" (uiop:native-namestring destination)
-                          "--url" url)))
-    (multiple-value-bind (output exit-code)
-        (run-captured-command arguments :timeout 320 :output-limit 4000)
-      (unless (zerop exit-code)
-        (error 'common-harness-error
-               :message (format nil "Download failed (exit ~D): ~A"
-                                exit-code (trim-string output)))))
-    destination))
+(defun file-size (path)
+  (if (and path (probe-file path))
+      (handler-case
+          (with-open-file (stream path
+                                  :direction :input
+                                  :element-type '(unsigned-byte 8))
+            (file-length stream))
+        (error () 0))
+      0))
+
+(defun report-download-progress (callback bytes total)
+  (when callback
+    (ignore-errors (funcall callback bytes total))))
+
+(defun format-byte-count (bytes)
+  (let ((value (float (or bytes 0) 1.0d0)))
+    (cond
+      ((>= value 1048576.0d0)
+       (format nil "~,1F MB" (/ value 1048576.0d0)))
+      ((>= value 1024.0d0)
+       (format nil "~,1F KB" (/ value 1024.0d0)))
+      (t
+       (format nil "~D B" (round value))))))
+
+(defun format-download-status (release bytes total)
+  (let ((version (or (getf release :version) "new")))
+    (if (and (integerp total) (plusp total))
+        (format nil "Downloading Common Harness v~A... ~D% (~A / ~A)"
+                version
+                (min 100 (round (* 100 (or bytes 0)) total))
+                (format-byte-count bytes)
+                (format-byte-count total))
+        (format nil "Downloading Common Harness v~A... ~A"
+                version
+                (format-byte-count bytes)))))
+
+(defun download-file (url destination &key on-progress total-size)
+  (let ((curl (find-executable "curl")))
+    (unless curl
+      (error 'common-harness-error
+             :message "curl is required to download updates."))
+    (ensure-directories-exist destination)
+    (when (probe-file destination)
+      (ignore-errors (delete-file destination)))
+    (let* ((arguments
+             (list (uiop:native-namestring curl)
+                   "--location"
+                   "--fail"
+                   "--silent"
+                   "--show-error"
+                   "--connect-timeout" "20"
+                   "--max-time" "300"
+                   "--output" (uiop:native-namestring destination)
+                   "--url" url))
+           (process (handler-case
+                        (uiop:launch-program arguments
+                                             :output :stream
+                                             :error-output :output)
+                      (error (condition)
+                        (error 'common-harness-error
+                               :message (format nil "Cannot start curl: ~A"
+                                                condition)))))
+           (stream (uiop:process-info-output process))
+           (exit-code nil)
+           (output ""))
+      (unwind-protect
+           (progn
+             (report-download-progress on-progress 0 total-size)
+             (loop while (uiop:process-alive-p process)
+                   do (report-download-progress
+                       on-progress (file-size destination) total-size)
+                      (sleep 0.1))
+             (setf exit-code (uiop:wait-process process))
+             (setf output
+                   (handler-case
+                       (with-output-to-string (out)
+                         (loop for line = (read-line stream nil :eof)
+                               until (eq line :eof)
+                               do (write-line line out)))
+                     (error () "")))
+             (unless (zerop exit-code)
+               (error 'common-harness-error
+                      :message (format nil "Download failed (exit ~D): ~A"
+                                       exit-code (trim-string output))))
+             (let ((size (file-size destination)))
+               (report-download-progress on-progress size (or total-size size)))
+             destination)
+        (unless exit-code
+          (ignore-errors (uiop:terminate-process process :urgent t))
+          (ignore-errors (uiop:wait-process process)))
+        (ignore-errors (close stream))))))
 
 (defun extract-archive (archive destination)
-  (let ((tar (find-executable "tar")))
-    (unless tar
-      (error 'common-harness-error
-             :message "tar is required to extract update archives."))
-    (multiple-value-bind (output exit-code)
-        (run-captured-command
-         (list (uiop:native-namestring tar) "-xf"
-               (uiop:native-namestring archive) "-C"
-               (uiop:native-namestring destination))
-         :timeout 120 :output-limit 4000)
-      (unless (zerop exit-code)
-        (error 'common-harness-error
-               :message (format nil "Archive extraction failed (exit ~D): ~A"
-                                exit-code (trim-string output)))))
-    destination))
+  (let ((name (string-downcase (or (file-namestring archive) ""))))
+    (if (string-suffix-p ".zip" name)
+        (let ((unzip (find-executable "unzip")))
+          (cond
+            (unzip
+             (multiple-value-bind (output exit-code)
+                 (run-captured-command
+                  (list (uiop:native-namestring unzip) "-o"
+                        (uiop:native-namestring archive) "-d"
+                        (uiop:native-namestring destination))
+                  :timeout 120 :output-limit 4000)
+               (unless (zerop exit-code)
+                 (error 'common-harness-error
+                        :message (format nil "Archive extraction failed (exit ~D): ~A"
+                                         exit-code (trim-string output))))))
+            ((powershell-program)
+             (multiple-value-bind (output exit-code)
+                 (run-captured-command
+                  (list (uiop:native-namestring (powershell-program))
+                        "-NoLogo" "-NoProfile" "-Command"
+                        (format nil "Expand-Archive -Force -LiteralPath '~A' -DestinationPath '~A'"
+                                (string-replace-all
+                                 (uiop:native-namestring archive) "'" "''")
+                                (string-replace-all
+                                 (uiop:native-namestring destination) "'" "''")))
+                  :timeout 120 :output-limit 4000)
+               (unless (zerop exit-code)
+                 (error 'common-harness-error
+                        :message (format nil "Archive extraction failed (exit ~D): ~A"
+                                         exit-code (trim-string output))))))
+            (t
+             (error 'common-harness-error
+                    :message "unzip or PowerShell is required to extract zip archives."))))
+        (let ((tar (find-executable "tar")))
+          (unless tar
+            (error 'common-harness-error
+                   :message "tar is required to extract update archives."))
+          (multiple-value-bind (output exit-code)
+              (run-captured-command
+               (list (uiop:native-namestring tar) "-xf"
+                     (uiop:native-namestring archive) "-C"
+                     (uiop:native-namestring destination))
+               :timeout 120 :output-limit 4000)
+            (unless (zerop exit-code)
+              (error 'common-harness-error
+                     :message (format nil "Archive extraction failed (exit ~D): ~A"
+                                      exit-code (trim-string output))))))))
+  destination)
 
 (defun find-file-recursive (directory predicate &optional (depth 0))
   (when (<= depth 8)
@@ -193,7 +342,13 @@
     #+(and sbcl (not win32))
     (ignore-errors (sb-posix:chmod (uiop:native-namestring temporary) #o755))
     (handler-case
-        (uiop:rename-file-overwriting-target temporary target)
+        #+(and sbcl (not win32))
+        (sb-posix:rename (uiop:native-namestring temporary)
+                         (uiop:native-namestring target))
+        #-(and sbcl (not win32))
+        (progn
+          (ignore-errors (delete-file target))
+          (uiop:rename-file-overwriting-target temporary target))
       (error (condition)
         (ignore-errors (delete-file temporary))
         (error 'common-harness-error
@@ -201,22 +356,39 @@
                                 (uiop:native-namestring target) condition))))
     target))
 
-(defun update-source-checkout (source-root tarball-url zipball-url)
+(defun update-temp-directory (release)
+  (ensure-directories-exist
+   (merge-pathnames
+    (format nil "common-harness-update-~A-~D/"
+            (or (getf release :version) "new")
+            (get-universal-time))
+    (uiop:temporary-directory))))
+
+(defun update-source-checkout (source-root tarball-url zipball-url
+                               &key archive on-progress)
   (let* ((archive-url (or tarball-url zipball-url))
-         (temporary (ensure-directories-exist
-                     (merge-pathnames
-                      (format nil "common-harness-update-~D/"
-                              (get-universal-time))
-                      (uiop:temporary-directory)))))
-    (unless archive-url
+         (temporary (update-temp-directory (list :version "source"))))
+    (unless (or archive archive-url)
       (error 'common-harness-error
              :message "Release has no source archive to apply to a source checkout."))
-    (let* ((extension (if (and (null tarball-url) zipball-url) "zip" "tar.gz"))
-           (archive (merge-pathnames (format nil "source.~A" extension) temporary))
+    (let* ((extension
+             (cond
+               (archive
+                (if (string-suffix-p ".zip" (string-downcase
+                                             (file-namestring archive))
+                                     :test #'char-equal)
+                    "zip"
+                    "tar.gz"))
+               ((and (null tarball-url) zipball-url) "zip")
+               (t "tar.gz")))
+           (archive-path (or archive
+                             (merge-pathnames
+                              (format nil "source.~A" extension) temporary)))
            (extract-directory (merge-pathnames "extract/" temporary)))
       (ensure-directories-exist extract-directory)
-      (download-file archive-url archive)
-      (extract-archive archive extract-directory)
+      (unless archive
+        (download-file archive-url archive-path :on-progress on-progress))
+      (extract-archive archive-path extract-directory)
       (let ((root (extracted-root extract-directory)))
         (dolist (name '("src" "scripts" "tests"))
           (let ((source (merge-pathnames (format nil "~A/" name) root))
@@ -231,40 +403,95 @@
               (copy-file-binary source target)))))
       source-root)))
 
-(defun apply-release-update (release)
-  (let* ((latest (getf release :version))
+(defun find-release-binary (extract-directory)
+  (let ((names (if (windows-p)
+                   '("cm.exe" "common-harness.exe")
+                   '("cm" "common-harness"))))
+    (loop for name in names
+          for found = (find-file-recursive
+                       extract-directory
+                       (lambda (file)
+                         (string= (file-namestring file) name)))
+          when found return found)))
+
+(defun release-download-spec (release)
+  (let* ((executable (current-executable-path))
          (asset (release-asset-for-platform release))
-         (executable (current-executable-path))
          (source-root (unless executable (source-checkout-root)))
-         (temporary (ensure-directories-exist
-                     (merge-pathnames
-                      (format nil "common-harness-update-~D/"
-                              (get-universal-time))
-                      (uiop:temporary-directory)))))
+         (source-url (or (getf release :tarball-url)
+                         (getf release :zipball-url))))
     (cond
       ((and executable asset)
-       (let* ((archive (merge-pathnames
-                        (format nil "update.~A"
-                                (if (string-suffix-p ".zip"
-                                                     (getf asset :name))
-                                    "zip" "tar.gz"))
-                        temporary))
-              (extract-directory (merge-pathnames "extract/" temporary))
-              (binary-name (if (windows-p) "common-harness.exe" "common-harness")))
+       (list :kind :binary
+             :url (getf asset :url)
+             :name (getf asset :name)
+             :asset asset
+             :total-size (getf asset :size)))
+      ((and executable (not asset))
+       (error 'common-harness-error
+              :message (format nil "No release binary is available for ~A (~A)."
+                               (platform-tag)
+                               (or (getf release :html-url) "release page"))))
+      (source-root
+       (unless source-url
+         (error 'common-harness-error
+                :message "Release has no source archive to download."))
+       (let ((zip-p (and (null (getf release :tarball-url))
+                         (getf release :zipball-url))))
+         (list :kind :source
+               :url source-url
+               :name (if zip-p "source.zip" "source.tar.gz")
+               :asset nil
+               :total-size nil)))
+      (t
+       (error 'common-harness-error
+              :message "Cannot determine how to apply this update (no executable or source checkout found).")))))
+
+(defun stage-release-update (release &key on-progress)
+  "Download the release archive to a temporary file and remember it for /update."
+  (let* ((spec (release-download-spec release))
+         (temporary (update-temp-directory release))
+         (archive (merge-pathnames (getf spec :name) temporary)))
+    (download-file (getf spec :url) archive
+                   :on-progress on-progress
+                   :total-size (getf spec :total-size))
+    (let ((staged (list :release release
+                        :archive archive
+                        :asset (getf spec :asset))))
+      (setf *staged-update* staged)
+      staged)))
+
+(defun apply-release-update (release &key archive asset on-progress)
+  (let* ((latest (getf release :version))
+         (asset (or asset (release-asset-for-platform release)))
+         (executable (current-executable-path))
+         (source-root (unless executable (source-checkout-root)))
+         (temporary (update-temp-directory release)))
+    (cond
+      ((and executable asset)
+       (let* ((archive-path
+                (or archive
+                    (let ((path (merge-pathnames
+                                 (format nil "update.~A"
+                                         (if (string-suffix-p
+                                              ".zip" (getf asset :name))
+                                             "zip"
+                                             "tar.gz"))
+                                 temporary)))
+                      (download-file (getf asset :url) path
+                                     :on-progress on-progress
+                                     :total-size (getf asset :size))
+                      path)))
+              (extract-directory (merge-pathnames "extract/" temporary)))
          (ensure-directories-exist extract-directory)
-         (download-file (getf asset :url) archive)
-         (extract-archive archive extract-directory)
-         (let ((new-binary
-                 (find-file-recursive
-                  extract-directory
-                  (lambda (file)
-                    (string= (file-namestring file) binary-name)))))
+         (extract-archive archive-path extract-directory)
+         (let ((new-binary (find-release-binary extract-directory)))
            (unless new-binary
              (error 'common-harness-error
-                    :message (format nil "Update archive did not contain ~A."
-                                     binary-name)))
+                    :message "Update archive did not contain a cm executable."))
            (replace-executable new-binary executable)
-           (format nil "Updated executable ~A to v~A. Restart Common Harness to use it."
+           (setf *staged-update* nil)
+           (format nil "Updated executable ~A to v~A. Run /restart to use it while keeping the current session."
                    (uiop:native-namestring executable) latest))))
       ((and executable (not asset))
        (error 'common-harness-error
@@ -274,16 +501,91 @@
       (source-root
        (update-source-checkout source-root
                                (getf release :tarball-url)
-                               (getf release :zipball-url))
-       (format nil "Updated source checkout ~A to v~A. Restart Common Harness (or run ./scripts/build.sh to rebuild the executable)."
+                               (getf release :zipball-url)
+                               :archive archive
+                               :on-progress on-progress)
+       (setf *staged-update* nil)
+       (format nil "Updated source checkout ~A to v~A. Run /restart (or ./scripts/build.sh to rebuild the executable) while keeping the current session."
                (uiop:native-namestring source-root) latest))
       (t
        (error 'common-harness-error
               :message "Cannot determine how to apply this update (no executable or source checkout found).")))))
 
+(defun queue-update-event (event)
+  #+sb-thread
+  (sb-thread:with-mutex (*update-events-lock*)
+    (push event *update-events*))
+  #-sb-thread
+  (push event *update-events*)
+  event)
+
+(defun pop-update-event ()
+  #+sb-thread
+  (sb-thread:with-mutex (*update-events-lock*)
+    (pop *update-events*))
+  #-sb-thread
+  (pop *update-events*))
+
+(defun update-check-enabled-p ()
+  (let ((value (uiop:getenv "COMMON_HARNESS_NO_UPDATE_CHECK")))
+    (not (and value (not (string-empty-p value))
+              (not (member (string-downcase (trim-string value))
+                           '("0" "false" "no" "off") :test #'string=))))))
+
+(defun start-auto-update-check ()
+  "Check GitHub in the background. Only queue an event when a newer release exists."
+  (when (update-check-enabled-p)
+    #+sb-thread
+    (sb-thread:make-thread
+     (lambda ()
+       (handler-case
+           (let ((release (latest-release)))
+             (when (and (stringp (getf release :version))
+                        (> (compare-versions (getf release :version) +version+) 0))
+               (queue-update-event (list :update-available release))))
+         (error () nil)))
+     :name "common-harness-update-check"))
+  nil)
+
+(defun start-update-download (release)
+  (handler-case
+      (let ((staged
+              (stage-release-update
+               release
+               :on-progress
+               (lambda (bytes total)
+                 (queue-update-event
+                  (list :update-progress release bytes total))))))
+        (queue-update-event (list :update-downloaded release staged)))
+    (error (condition)
+      (queue-update-event (list :update-download-failed release condition))))
+  nil)
+
+(defun apply-staged-update (ui)
+  (let* ((staged *staged-update*)
+         (release (getf staged :release))
+         (latest (getf release :version)))
+    (ui-info ui "Applying downloaded update v~A..." latest)
+    (let ((message
+            (if *update-applier*
+                (funcall *update-applier* release)
+                (apply-release-update release
+                                      :archive (getf staged :archive)
+                                      :asset (getf staged :asset)))))
+      (setf *staged-update* nil)
+      (ui-set-update-status ui nil)
+      (ui-info ui "~A" message)
+      :updated)))
+
 (defun update-common-harness (ui &key check-only)
   "Check the upstream GitHub release and update when a newer version exists.
-Returns the release plist when current, :updated, or :available."
+Returns :current, :available, or :updated."
+  (let ((staged (and (not check-only) *staged-update*)))
+    (when (and staged
+               (let ((version (getf (getf staged :release) :version)))
+                 (and (stringp version)
+                      (> (compare-versions version +version+) 0))))
+      (return-from update-common-harness (apply-staged-update ui))))
   (let* ((release (latest-release))
          (latest (getf release :version)))
     (unless (and (stringp latest) (plusp (length latest)))
@@ -305,8 +607,19 @@ Returns the release plist when current, :updated, or :available."
              (progn
                (ui-info ui "Run /update without arguments to install it.")
                :available)
-             (let ((message (if *update-applier*
+             (let ((progress
+                     (lambda (bytes total)
+                       (when (and ui (ui-fullscreen-p ui))
+                         (ui-set-update-status
+                          ui (format-download-status release bytes total))))))
+               (unwind-protect
+                    (let ((message
+                            (if *update-applier*
                                 (funcall *update-applier* release)
-                                (apply-release-update release))))
-               (ui-info ui "~A" message)
-               :updated)))))))
+                                (apply-release-update release
+                                                      :on-progress progress))))
+                      (setf *staged-update* nil)
+                      (when ui (ui-set-update-status ui nil))
+                      (ui-info ui "~A" message)
+                      :updated)
+                 (when ui (ui-set-update-status ui nil))))))))))

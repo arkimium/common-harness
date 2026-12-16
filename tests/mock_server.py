@@ -58,6 +58,9 @@ class MockState:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.slow_requests = 0
+        self.release_payload: dict[str, Any] | None = None
+        self.release_asset: bytes = b""
+        self.release_delay: float = 0.0
         self.lock = threading.Lock()
 
 
@@ -69,8 +72,27 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:  # noqa: N802
+        state = self.server.state  # type: ignore[attr-defined]
         if self.path == "/health":
             self._send(200, {"ok": True})
+            return
+        if self.path == "/repos/arkimium/common-harness/releases/latest":
+            self._send(200, state.release_payload or {})
+            return
+        if self.path == "/source.tar.gz":
+            data = state.release_asset
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                for offset in range(0, len(data), 16384):
+                    self.wfile.write(data[offset : offset + 16384])
+                    self.wfile.flush()
+                    if state.release_delay:
+                        time.sleep(state.release_delay)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
             return
         if self.path.endswith("/models"):
             self._send(
@@ -538,6 +560,9 @@ class MockServer:
         with self.state.lock:
             self.state.requests.clear()
             self.state.slow_requests = 0
+            self.state.release_payload = None
+            self.state.release_asset = b""
+            self.state.release_delay = 0.0
 
     @property
     def requests(self) -> list[dict[str, Any]]:

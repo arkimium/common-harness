@@ -11,6 +11,7 @@
   prompt
   skills-dirs
   no-color
+  resume-file
   help
   version)
 
@@ -81,6 +82,11 @@
                   (setf (cli-prompt cli) value)))
                ((string= argument "--no-color")
                 (setf (cli-no-color cli) t))
+               ((string= argument "--resume-file")
+                (let ((value (pop arguments)))
+                  (unless value
+                    (error 'common-harness-error :message "--resume-file needs a path."))
+                  (setf (cli-resume-file cli) value)))
                (t
                 (error 'common-harness-error
                        :message (format nil "Unknown option ~S. Try --help." argument)))))
@@ -100,8 +106,7 @@
 
 (defun print-help (&optional (stream *standard-output*))
   (format stream "~A — a coding agent in Common Lisp~%~%" +release-name+)
-  (format stream "Usage: sbcl --script run.lisp [options]~%")
-  (format stream "   or: common-harness [options]~%~%")
+  (format stream "Usage: cm [options]~%~%")
   (format stream "Options:~%")
   (format stream "  --provider NAME       Provider to use (default: settings or deepseek)~%")
   (format stream "  --model ID            Override the provider model~%")
@@ -113,6 +118,7 @@
   (format stream "  --skills-dir PATH     Add a skills directory (repeatable)~%")
   (format stream "  --prompt TEXT, -p     Run one prompt non-interactively and exit~%")
   (format stream "  --no-color            Disable ANSI colors~%")
+  (format stream "  --resume-file PATH    Resume a conversation snapshot (internal)~%")
   (format stream "  --help, -h            Show this help~%")
   (format stream "  --version, -v         Show version~%~%")
   (format stream "Providers and API key environment variables:~%")
@@ -123,7 +129,7 @@
   (format stream "Interactive commands (case-insensitive): /settings, /provider, /model,~%")
   (format stream "/switch, /thinking, /context, /permissions, /login, /logout,~%")
   (format stream "/identity, /skills, /skill, /session, /sessions, /reload, /new,~%")
-  (format stream "/clean, /clear, /copyright, /update, /help, /wq.~%")
+  (format stream "/clean, /clear, /copyright, /update, /restart, /help, /wq.~%")
   (format stream "Prefix !command runs a local shell command; @TEXT sends TEXT to the model.~%"))
 
 (defun print-version (&optional (stream *standard-output*))
@@ -150,7 +156,9 @@
   last-prompt
   dialogs
   current-dialog-index
-  history)
+  history
+  restart-requested-p
+  restart-file)
 
 (defun runtime-display-cost (runtime)
   (let ((tokens (+ (or (runtime-total-input-tokens runtime) 0)
@@ -253,8 +261,7 @@
   (let ((ui (runtime-ui runtime)))
     (when (ui-fullscreen-p ui)
       (ui-clear-transcript ui)
-      (ui-append-entry ui :welcome +skill0-body+ (list :label "skill0"))
-      (ui-render ui))))
+      (ui-banner ui (runtime-skills runtime)))))
 
 ;;;; Turn watcher for ESC interrupt and F5 retry
 
@@ -362,6 +369,19 @@
                                 :dialogs (list (new-dialog "dialog 1"))
                                 :current-dialog-index 0
                                 :history history)))
+    (when (cli-resume-file cli)
+      (let ((path (expand-path (cli-resume-file cli))))
+        (when (probe-file path)
+          (let* ((document (read-session-document path))
+                 (messages (session-document-to-messages document))
+                 (stored-name (jget document "name")))
+            (setf (runtime-messages runtime) messages
+                  (runtime-session-name runtime)
+                  (and (stringp stored-name)
+                       (not (string-empty-p stored-name))
+                       stored-name))
+            (sync-current-dialog runtime)
+            (ignore-errors (delete-file path))))))
     (ui-set-history ui history)
     (dolist (warning warnings)
       (ui-warning ui "~A" warning))
@@ -931,6 +951,136 @@
     (protect-file path)
     path))
 
+(defun save-restart-snapshot (runtime)
+  (let* ((path
+           (merge-pathnames
+            (format nil "common-harness-restart-~D-~D.json"
+                    (get-universal-time) (random 1000000))
+            (uiop:temporary-directory))))
+    (write-settings-file
+     path
+     (session-to-json (runtime-settings runtime)
+                      (or (runtime-session-name runtime) "")
+                      (runtime-messages runtime)))
+    path))
+
+(defun restart-cli-arguments (runtime resume-file)
+  (let* ((cli (runtime-cli runtime))
+         (settings (runtime-settings runtime))
+         (arguments '()))
+    (flet ((add (flag value)
+             (when (and value (not (string-empty-p (format nil "~A" value))))
+               (push (format nil "~A" flag) arguments)
+               (push (format nil "~A" value) arguments))))
+      (add "--settings" (uiop:native-namestring (settings-path settings)))
+      (add "--provider" (settings-provider-name settings))
+      (when (settings-model settings)
+        (add "--model" (settings-model settings)))
+      (add "--agent" (agent-profile-name (settings-agent settings)))
+      (add "--thinking" (settings-thinking settings))
+      (add "--context-length" (settings-context-length settings))
+      (add "--permissions" (settings-permissions settings))
+      (dolist (directory (cli-skills-dirs cli))
+        (add "--skills-dir" directory))
+      (when (cli-no-color cli)
+        (push "--no-color" arguments))
+      (add "--resume-file" (uiop:native-namestring resume-file)))
+    (nreverse arguments)))
+
+(defun restart-program-and-arguments (runtime resume-file)
+  (let ((cli-arguments (restart-cli-arguments runtime resume-file)))
+    (if *source-root*
+        (let ((sbcl (find-executable "sbcl")))
+          (unless sbcl
+            (error 'common-harness-error
+                   :message "Cannot restart: sbcl was not found on PATH."))
+          (cons (uiop:native-namestring sbcl)
+                (append (list "--script"
+                              (uiop:native-namestring
+                               (merge-pathnames "run.lisp"
+                                                (expand-directory *source-root*))))
+                        cli-arguments)))
+        (let ((executable (current-executable-path)))
+          (unless executable
+            (error 'common-harness-error
+                   :message "Cannot restart: could not determine the running executable."))
+          (cons (uiop:native-namestring executable) cli-arguments)))))
+
+(defun restart-harness (runtime)
+  (let* ((resume-file (or (runtime-restart-file runtime)
+                          (save-restart-snapshot runtime)))
+         (command (restart-program-and-arguments runtime resume-file)))
+    (handler-case
+        (multiple-value-bind (output error-output exit-code)
+            (uiop:run-program command
+                              :input :interactive
+                              :output :interactive
+                              :error-output :interactive
+                              :ignore-error-status t
+                              :force-shell nil)
+          (declare (ignore output error-output))
+          (if (and (integerp exit-code) (zerop exit-code))
+              0
+              1))
+      (error (condition)
+        (format *error-output* "error: could not restart Common Harness: ~A~%"
+                condition)
+        1))))
+
+(defun process-update-events (runtime)
+  "Apply background update events on the main UI thread."
+  (unless *update-processing-p*
+    (let* ((ui (runtime-ui runtime))
+           (*update-processing-p* t)
+           (deferred '()))
+      (loop for event = (pop-update-event)
+            while event
+            do (case (first event)
+                 (:update-progress
+                  (let ((release (second event))
+                        (bytes (third event))
+                        (total (fourth event)))
+                    (ui-set-update-status
+                     ui (format-download-status release bytes total))))
+                 (:update-available
+                  (let ((release (second event)))
+                    (if (ui-modal ui)
+                        (push event deferred)
+                        (let ((version (getf release :version)))
+                          (unless (member version *update-notified-versions*
+                                          :test #'string=)
+                            (push version *update-notified-versions*)
+                            (when (ui-confirm
+                                   ui
+                                   (format nil
+                                           "Common Harness v~A is available (current v~A). Download it now?"
+                                           version +version+)
+                                   :title "Update available")
+                              (ui-set-update-status
+                               ui (format nil "Downloading Common Harness v~A..."
+                                          version))
+                              (start-update-download release)))))))
+                 (:update-downloaded
+                  (let* ((release (second event))
+                         (version (getf release :version)))
+                    (ui-set-update-status
+                     ui (format nil "Update v~A downloaded — run /update to apply"
+                                version))
+                    (ui-info ui "Update v~A downloaded. Run /update to apply."
+                             version)))
+                 (:update-download-failed
+                  (let ((release (second event))
+                        (condition (third event)))
+                    (declare (ignore release))
+                    (ui-set-update-status ui nil)
+                    (ui-warning
+                     ui "Update download failed: ~A"
+                     (if (typep condition 'common-harness-error)
+                         (common-harness-error-message condition)
+                         condition))))))
+      (dolist (event (nreverse deferred))
+        (queue-update-event event)))))
+
 (defun handle-command (runtime line)
   (let ((ui (runtime-ui runtime))
         (settings (runtime-settings runtime)))
@@ -1165,7 +1315,9 @@
                (ui-skill-list ui (runtime-skills runtime))
                (let ((skill (find-skill (runtime-skills runtime) arguments)))
                  (if skill
-                     (ui-write ui "~A~%" (strip-ansi (skill-tool-result skill)))
+                     (if (string-equal (skill-name skill) "skill0")
+                         (ui-info ui "~A" (ui-skill-summary-line (list skill)))
+                         (ui-write ui "~A~%" (strip-ansi (skill-tool-result skill))))
                      (ui-error ui "Unknown skill ~S." arguments))))
            nil)
           ((string= command "sessions")
@@ -1309,6 +1461,12 @@
                 (error 'common-harness-error
                        :message "Use /update or /update check."))))
            nil)
+          ((string= command "restart")
+           (setf (runtime-restart-file runtime)
+                 (save-restart-snapshot runtime)
+                 (runtime-restart-requested-p runtime) t)
+           (ui-info ui "Restarting Common Harness while keeping the current session.")
+           :restart)
           ((string= command "reload")
            (handler-case
                (reload-runtime runtime)
@@ -1385,96 +1543,108 @@
   (let ((ui (runtime-ui runtime)))
     (setf (runtime-interactive-p runtime) t)
     (ui-enter-fullscreen ui)
-    (unwind-protect
-         (progn
-           (ui-banner ui)
-           (refresh-ui-status runtime)
-           (labels ((turn-and-retry (text &key (display-user t))
-                      (let ((retry t)
-                            (count 0))
-                        (loop while (and retry (< count 5))
-                              do (incf count)
-                                 (multiple-value-bind (result next-retry)
-                                     (interactive-run-turn runtime text
-                                                           :display-user display-user)
-                                   (declare (ignore result))
-                                   (setf retry next-retry))
-                                 (when retry
-                                   (ui-info ui "Retrying previous prompt."))))))
-             (loop
-               (let ((line
-                       (let ((*completion-providers*
-                               (settings-provider-names (runtime-settings runtime)))
-                             (*completion-current-provider*
-                               (settings-provider-name (runtime-settings runtime)))
-                             (*completion-agents*
-                               (agent-name-list
-                                (settings-agents (runtime-settings runtime))))
-                             (*completion-models*
-                               (let ((provider (settings-provider (runtime-settings runtime))))
-                                 (copy-list (provider-models provider))))
-                             (*completion-skills*
-                               (mapcar #'skill-name (runtime-skills runtime))))
-                         (ui-read-line ui :completion-enabled-p t))))
-                 (cond
-                   ((eq line :eof)
-                    (unless (ui-fullscreen-p ui)
-                      (ui-fresh-line ui))
-                    (return 0))
-                   ((eq line :interrupt)
-                    (ui-info ui "No active request. Use /wq to exit."))
-                   ((eq line :retry)
-                    (if (runtime-last-prompt runtime)
-                        (progn
-                          (ui-info ui "Retrying previous prompt.")
-                          (turn-and-retry (runtime-last-prompt runtime)
-                                          :display-user t))
-                        (ui-warning ui "No previous prompt to retry.")))
-                   (t
-                    (let ((trimmed (trim-string line)))
-                      (when (not (string-empty-p trimmed))
-                        (when (ui-fullscreen-p ui)
-                          (setf (ui-scroll-offset ui) 0))
-                        (if (ui-fullscreen-p ui)
-                            (ui-user-message ui trimmed)
-                            (unless (interactive-stream-p *standard-input*)
-                              (ui-write ui "~A~%" (strip-ansi trimmed)))))
-                      (cond
-                        ((string-empty-p trimmed)
-                         nil)
-                        ((char= (char trimmed 0) #\@)
-                         (if (= (length trimmed) 1)
-                             (ui-warning ui "Use @TEXT to send literal text to the model.")
-                             (turn-and-retry (subseq trimmed 1)
-                                             :display-user nil)))
-                        ((char= (char trimmed 0) #\!)
-                         (run-bang-command runtime trimmed)
-                         (refresh-ui-status runtime)
-                         nil)
-                        ((and (> (length trimmed) 1)
-                              (char= (char trimmed 0) #\/))
-                         (if (string-prefix-p "//" trimmed)
-                             (progn
-                               (turn-and-retry (subseq trimmed 1)
-                                               :display-user nil)
-                               nil)
-                             (handler-case
-                                 (let ((result (handle-command runtime trimmed)))
+    (let ((exit-code
+            (unwind-protect
+                 (progn
+                   (ui-banner ui (runtime-skills runtime))
+                   (when (runtime-messages runtime)
+                     (ui-restore-messages ui (runtime-messages runtime)))
+                   (refresh-ui-status runtime)
+                   (when (ui-fullscreen-p ui)
+                     (start-auto-update-check))
+                   (let ((*ui-idle-hook*
+                           (lambda () (process-update-events runtime))))
+                     (labels ((turn-and-retry (text &key (display-user t))
+                                (let ((retry t)
+                                      (count 0))
+                                  (loop while (and retry (< count 5))
+                                        do (incf count)
+                                           (multiple-value-bind (result next-retry)
+                                               (interactive-run-turn runtime text
+                                                                     :display-user display-user)
+                                             (declare (ignore result))
+                                             (setf retry next-retry))
+                                           (when retry
+                                             (ui-info ui "Retrying previous prompt."))))))
+                       (loop
+                         (let ((line
+                                 (let ((*completion-providers*
+                                         (settings-provider-names (runtime-settings runtime)))
+                                       (*completion-current-provider*
+                                         (settings-provider-name (runtime-settings runtime)))
+                                       (*completion-agents*
+                                         (agent-name-list
+                                          (settings-agents (runtime-settings runtime))))
+                                       (*completion-models*
+                                         (let ((provider (settings-provider (runtime-settings runtime))))
+                                           (copy-list (provider-models provider))))
+                                       (*completion-skills*
+                                         (mapcar #'skill-name (runtime-skills runtime)))
+                                       (*completion-transport*
+                                         (settings-transport (runtime-settings runtime))))
+                                   (ui-read-line ui :completion-enabled-p t))))
+                           (cond
+                             ((eq line :eof)
+                              (unless (ui-fullscreen-p ui)
+                                (ui-fresh-line ui))
+                              (return 0))
+                             ((eq line :interrupt)
+                              (ui-info ui "No active request. Use /wq to exit."))
+                             ((eq line :retry)
+                              (if (runtime-last-prompt runtime)
+                                  (progn
+                                    (ui-info ui "Retrying previous prompt.")
+                                    (turn-and-retry (runtime-last-prompt runtime)
+                                                    :display-user t))
+                                  (ui-warning ui "No previous prompt to retry.")))
+                             (t
+                              (let ((trimmed (trim-string line)))
+                                (when (not (string-empty-p trimmed))
+                                  (when (ui-fullscreen-p ui)
+                                    (setf (ui-scroll-offset ui) 0))
+                                  (if (ui-fullscreen-p ui)
+                                      (ui-user-message ui trimmed)
+                                      (unless (interactive-stream-p *standard-input*)
+                                        (ui-write ui "~A~%" (strip-ansi trimmed)))))
+                                (cond
+                                  ((string-empty-p trimmed)
+                                   nil)
+                                  ((char= (char trimmed 0) #\@)
+                                   (if (= (length trimmed) 1)
+                                       (ui-warning ui "Use @TEXT to send literal text to the model.")
+                                       (turn-and-retry (subseq trimmed 1)
+                                                       :display-user nil)))
+                                  ((char= (char trimmed 0) #\!)
+                                   (run-bang-command runtime trimmed)
                                    (refresh-ui-status runtime)
-                                   (when (eq result :exit)
-                                     (return 0)))
-                               (common-harness-error (condition)
-                                 (ui-error ui "~A"
-                                           (common-harness-error-message condition))
-                                 (refresh-ui-status runtime))
-                               (error (condition)
-                                 (ui-error ui "Unexpected error: ~A" condition)
-                                 (refresh-ui-status runtime))))
-                         nil)
-                        (t
-                         (turn-and-retry trimmed :display-user nil)
-                         nil)))))))))
-      (ui-leave-fullscreen ui))))
+                                   nil)
+                                  ((and (> (length trimmed) 1)
+                                        (char= (char trimmed 0) #\/))
+                                   (if (string-prefix-p "//" trimmed)
+                                       (progn
+                                         (turn-and-retry (subseq trimmed 1)
+                                                         :display-user nil)
+                                         nil)
+                                       (handler-case
+                                           (let ((result (handle-command runtime trimmed)))
+                                             (refresh-ui-status runtime)
+                                             (when (member result '(:exit :restart))
+                                               (return 0)))
+                                         (common-harness-error (condition)
+                                           (ui-error ui "~A"
+                                                     (common-harness-error-message condition))
+                                           (refresh-ui-status runtime))
+                                         (error (condition)
+                                           (ui-error ui "Unexpected error: ~A" condition)
+                                           (refresh-ui-status runtime))))
+                                   nil)
+                                  (t
+                                   (turn-and-retry trimmed :display-user nil)
+                                   nil))))))))))
+              (ui-leave-fullscreen ui))))
+      (if (runtime-restart-requested-p runtime)
+          (restart-harness runtime)
+          exit-code))))
 
 (defun main (&optional (arguments (uiop:command-line-arguments)))
   (handler-case

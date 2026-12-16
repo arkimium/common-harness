@@ -21,14 +21,14 @@ configuration only when it does not already exist.
 Options:
   --prefix DIR       Install prefix; binary is placed in DIR/bin (default: \$PREFIX or ~/.local)
   --config-dir DIR   Config dir (default: \$COMMON_HARNESS_CONFIG_DIR or \$XDG_CONFIG_HOME/common-harness)
-  --source DIR       Directory containing common-harness or common-harness.exe
+  --source DIR       Directory containing cm or cm.exe
   --no-config        Install only the executable; do not create settings/skills
   -h, --help         Show this help
 EOF
 }
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if [ -f "$SCRIPT_DIR/common-harness" ] || [ -f "$SCRIPT_DIR/common-harness.exe" ]; then
+if [ -f "$SCRIPT_DIR/cm" ] || [ -f "$SCRIPT_DIR/cm.exe" ]; then
   DEFAULT_SOURCE="$SCRIPT_DIR"
   DEFAULT_ASSETS="$SCRIPT_DIR"
 else
@@ -84,16 +84,23 @@ else
 fi
 [ -d "$SOURCE" ] || die "build output directory not found: $SOURCE (run scripts/build.sh first)"
 
-if [ -f "$SOURCE/common-harness" ]; then
-  BINARY_NAME="common-harness"
+if [ -f "$SOURCE/cm" ]; then
+  BINARY_NAME="cm"
+elif [ -f "$SOURCE/cm.exe" ]; then
+  BINARY_NAME="cm.exe"
+elif [ -f "$SOURCE/common-harness" ]; then
+  BINARY_NAME="cm"
+  SOURCE_BINARY="$SOURCE/common-harness"
 elif [ -f "$SOURCE/common-harness.exe" ]; then
-  BINARY_NAME="common-harness.exe"
+  BINARY_NAME="cm.exe"
+  SOURCE_BINARY="$SOURCE/common-harness.exe"
 else
   die "no built executable in $SOURCE (run scripts/build.sh first)"
 fi
+SOURCE_BINARY="${SOURCE_BINARY:-$SOURCE/$BINARY_NAME}"
 
 mkdir -p "$PREFIX/bin"
-cp "$SOURCE/$BINARY_NAME" "$PREFIX/bin/$BINARY_NAME"
+cp "$SOURCE_BINARY" "$PREFIX/bin/$BINARY_NAME"
 chmod 755 "$PREFIX/bin/$BINARY_NAME" 2>/dev/null || true
 log "Installed executable: $PREFIX/bin/$BINARY_NAME"
 
@@ -128,7 +135,7 @@ fi
 case ":${PATH:-}:" in
   *":$PREFIX/bin:"*) ;;
   *)
-    log "Add $PREFIX/bin to PATH to run common-harness from any directory:"
+    log "Add $PREFIX/bin to PATH to run cm from any directory:"
     log "  export PATH=\"$PREFIX/bin:\$PATH\""
     ;;
 esac

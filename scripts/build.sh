@@ -57,7 +57,9 @@ fi
 
 SBCL_BIN="${COMMON_HARNESS_SBCL:-${SBCL:-sbcl}}"
 mkdir -p "$ROOT_DIR/dist"
-rm -f "$ROOT_DIR/dist/common-harness" \
+rm -f "$ROOT_DIR/dist/cm" \
+      "$ROOT_DIR/dist/cm.exe" \
+      "$ROOT_DIR/dist/common-harness" \
       "$ROOT_DIR/dist/common-harness.exe" \
       "$ROOT_DIR/dist/common-harness.bin" \
       "$ROOT_DIR/dist/common-harness.bin.exe"
@@ -65,9 +67,9 @@ rm -f "$ROOT_DIR/dist/common-harness" \
 "$SBCL_BIN" --script "$ROOT_DIR/build.lisp" --output "$ROOT_DIR/dist"
 
 if [ "$COMMON_HARNESS_OS" = "windows" ]; then
-  BINARY="$ROOT_DIR/dist/common-harness.exe"
+  BINARY="$ROOT_DIR/dist/cm.exe"
 else
-  BINARY="$ROOT_DIR/dist/common-harness"
+  BINARY="$ROOT_DIR/dist/cm"
 fi
 [ -f "$BINARY" ] || die "expected binary was not built: $BINARY"
 chmod 755 "$BINARY"

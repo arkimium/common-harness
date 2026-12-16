@@ -32,6 +32,7 @@ Use the provided tools to inspect and modify the project. Read files before edit
 Agent role (~A): ~A~%~%~
 Skills are reusable instruction packs. When a task matches a skill, call the skill tool first and follow its instructions.~%~%~
 ~A~%~
+Built-in introduction skill0: ~A~%~
 Speed mode guidance: ~A"
               (settings-identity-assistant settings)
               (agent-profile-name agent)
@@ -44,6 +45,9 @@ Speed mode guidance: ~A"
               (agent-profile-name agent)
               (agent-profile-prompt agent)
               (skill-index-text skills)
+              (or (let ((skill0 (find-skill skills "skill0")))
+                    (and skill0 (skill-body skill0)))
+                  "")
               (speed-mode-guidance settings)))))
 
 (defun parse-tool-arguments-for-display (arguments-json)

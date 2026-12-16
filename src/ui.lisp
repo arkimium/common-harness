@@ -56,7 +56,8 @@
   message-history
   message-history-index
   message-history-draft
-  modal)
+  modal
+  update-status)
 
 (defun make-ui (settings &key (stream *standard-output*))
   (let ((ui
@@ -433,27 +434,35 @@
     (finish-output (ui-stream ui))
     (setf (ui-reasoning-open-p ui) nil)))
 
-(defun ui-banner (ui)
-  (let ((settings (ui-settings ui)))
+(defun ui-skill-summary-line (skills)
+  (format nil "skills: ~{~A~^, ~}"
+          (mapcar #'skill-name (or skills (builtin-skills)))))
+
+(defun ui-help-hint-line ()
+  "/help commands · Tab completes · Ctrl+E expand · quit")
+
+(defun ui-banner (ui &optional skills)
+  (let ((settings (ui-settings ui))
+        (skill-line (ui-skill-summary-line skills)))
     (if (ui-fullscreen-p ui)
         (progn
-          (ui-append-entry ui :welcome +skill0-body+
-                           (list :label "skill0"))
-          (ui-append-entry ui :notice
-                           "/help commands · Tab completes · Ctrl+E thinking · Esc interrupts · F5 retries · /wq quits")
+          (ui-append-entry ui :hint skill-line)
+          (ui-append-entry ui :hint (ui-help-hint-line))
           (ui-render ui))
         (progn
           (ui-fresh-line ui)
           (ui-write ui "~A~%"
-                    (paint ui +release-name+ "1"))
+                    (paint-role ui :border +release-name+))
           (ui-write ui "~A~%"
-                    (paint ui (strip-ansi (settings-workspace-line)) "2"))
+                    (paint-role ui :muted
+                                (strip-ansi (settings-workspace-line))))
           (ui-write ui "~A~%"
-                    (paint ui (strip-ansi (settings-model-line settings)) "2"))
+                    (paint-role ui :muted
+                                (strip-ansi (settings-model-line settings))))
           (ui-write ui "~A~%"
-                    (paint ui (concat "skill0: " +skill0-body+) "2"))
+                    (paint-role ui :border skill-line))
           (ui-write ui "~A~%~%"
-                    (paint ui "/help commands · /wq quits" "2"))))))
+                    (paint-role ui :border (ui-help-hint-line)))))))
 
 (defun ui-prompt (ui)
   (unless (ui-fullscreen-p ui)
@@ -475,6 +484,33 @@
         (ui-write ui "~A ❯ ~A~%"
                   (paint ui (settings-identity-user (ui-settings ui)) "1;36")
                   (strip-ansi text)))))
+
+(defun ui-restore-messages (ui messages)
+  "Render saved conversation messages into the fullscreen transcript."
+  (when (and (ui-fullscreen-p ui) messages)
+    (dolist (message messages)
+      (case (plist-value message :role)
+        (:user
+         (ui-append-entry ui :user
+                          (strip-ansi (or (plist-value message :text) ""))))
+        (:assistant
+         (let ((reasoning (plist-value message :reasoning))
+               (text (plist-value message :text)))
+           (when (and (stringp reasoning) (plusp (length reasoning)))
+             (ui-append-entry ui :thinking (strip-ansi reasoning)))
+           (when (and (stringp text) (plusp (length text)))
+             (ui-append-entry ui :assistant (strip-ansi text)))))
+        (:tool
+         (let ((content (or (plist-value message :content) "")))
+           (ui-append-entry
+            ui :tool content
+            (list :name (or (plist-value message :name) "tool")
+                  :summary (first-line content)
+                  :result content
+                  :success t
+                  :elapsed 0.0d0))))))
+    (setf (ui-scroll-offset ui) 0)
+    (ui-render ui)))
 
 (defun ui-begin-assistant-turn (ui)
   (setf (ui-header-printed ui) nil
@@ -687,7 +723,7 @@
   (multiple-value-bind (left right) (ui-status-parts ui)
     (let* ((left-raw (truncate-string left (max 1 (- width (1+ (length right))))))
            (gap (max 1 (- width (length left-raw) (length right)))))
-      (concat (paint-role ui :accent left-raw)
+      (concat (paint-role ui :border left-raw)
               (make-string gap :initial-element #\Space)
               (paint-role ui :muted right)))))
 
@@ -747,6 +783,8 @@
        (ui-box-lines ui :welcome
                      (or (getf (ui-entry-meta entry) :label) "skill0")
                      text width))
+      (:hint
+       (list (paint-role ui :border (truncate-string text width))))
       (:user
        (ui-box-lines ui :user
                      (format nil "~A ❯" (settings-identity-user settings))
@@ -967,6 +1005,10 @@
   (ui-render ui)
   (ui-thinking-expanded ui))
 
+(defun ui-set-update-status (ui text)
+  (setf (ui-update-status ui) text)
+  (ui-render ui))
+
 (defun ui-set-history (ui history)
   (setf (ui-message-history ui) (copy-list history)
         (ui-message-history-index ui) nil
@@ -1068,29 +1110,42 @@ input first, then use the fd readiness syscall for raw TTY descriptors."
            (t :unknown))))
       (t (queue-input-char next) :escape))))
 
+(defvar *ui-idle-hook* nil
+  "Optional callback invoked while waiting for terminal input (main thread).")
+
+(defun ui-key-event-from-character (ui character)
+  (cond
+    ((eq character :eof) :eof)
+    ((null character) :unknown)
+    ((char= character #\Escape) (ui-read-escape-event ui))
+    ((or (char= character #\Return) (char= character #\Newline)) :enter)
+    ((char= character #\Tab) :tab)
+    ((member (char-code character) '(8 127)) :backspace)
+    ((< (char-code character) 32)
+     (case (char-code character)
+       (1 :ctrl-a)
+       (3 :ctrl-c)
+       (4 :ctrl-d)
+       (5 :ctrl-e)
+       (12 :ctrl-l)
+       (14 :ctrl-n)
+       (16 :ctrl-p)
+       (21 :ctrl-u)
+       (23 :ctrl-w)
+       (otherwise :unknown)))
+    (t character)))
+
 (defun ui-read-key-event (ui)
-  (let ((character (or (dequeue-input-char)
-                       (read-char *standard-input* nil :eof))))
-    (cond
-      ((eq character :eof) :eof)
-      ((null character) :unknown)
-      ((char= character #\Escape) (ui-read-escape-event ui))
-      ((or (char= character #\Return) (char= character #\Newline)) :enter)
-      ((char= character #\Tab) :tab)
-      ((member (char-code character) '(8 127)) :backspace)
-      ((< (char-code character) 32)
-       (case (char-code character)
-         (1 :ctrl-a)
-         (3 :ctrl-c)
-         (4 :ctrl-d)
-         (5 :ctrl-e)
-         (12 :ctrl-l)
-         (14 :ctrl-n)
-         (16 :ctrl-p)
-         (21 :ctrl-u)
-         (23 :ctrl-w)
-         (otherwise :unknown)))
-      (t character))))
+  (loop
+    (let ((character (or (dequeue-input-char)
+                         (when (stdin-ready-p 0.05)
+                           (read-char *standard-input* nil :eof)))))
+      (cond
+        ((null character)
+         (when *ui-idle-hook*
+           (funcall *ui-idle-hook*)))
+        (t
+         (return (ui-key-event-from-character ui character)))))))
 
 ;;;; Modal popups and settings window
 
@@ -1265,11 +1320,11 @@ input first, then use the fd readiness syscall for raw TTY descriptors."
                              line)))
       (coerce rows-vector 'list))))
 
-(defun ui-run-confirm-modal (ui prompt-text)
+(defun ui-run-confirm-modal (ui prompt-text &key (title "Permission required"))
   (let ((previous-paused *watcher-paused*)
         (modal (make-ui-modal
                 :kind :confirm
-                :title "Permission required"
+                :title title
                 :message prompt-text
                 :items '("Allow" "Deny")
                 :selected 1
@@ -1469,9 +1524,9 @@ input first, then use the fd readiness syscall for raw TTY descriptors."
           (ui-modal-close ui)
           changed)))))
 
-(defun ui-confirm (ui prompt-text)
+(defun ui-confirm (ui prompt-text &key (title "Permission required"))
   (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
-      (ui-run-confirm-modal ui prompt-text)
+      (ui-run-confirm-modal ui prompt-text :title title)
       (let ((line (ui-read-line
                    ui
                    :prompt (format nil "~A [y/N] " (strip-ansi prompt-text)))))
@@ -1654,14 +1709,21 @@ otherwise uses canonical read-line."
                                     (format nil " · scroll +~D" offset)
                                     ""))
                   (header
-                    (paint-role ui :border
-                                (strip-ansi
-                                 (truncate-string
-                                  (format nil "~A · ~A~A"
-                                          +release-name+
-                                          (settings-workspace-line)
-                                          scroll-label)
-                                  width))))
+                    (let ((update-status (ui-update-status ui)))
+                      (if (and update-status
+                               (not (string-empty-p update-status)))
+                          (paint-role
+                           ui :accent
+                           (strip-ansi (truncate-string update-status width)))
+                          (paint-role
+                           ui :border
+                           (strip-ansi
+                            (truncate-string
+                             (format nil "~A · ~A~A"
+                                     +release-name+
+                                     (settings-workspace-line)
+                                     scroll-label)
+                             width))))))
                   (status (ui-status-bar-render ui width))
                   (input-line nil)
                   (cursor-column 1))
@@ -1690,7 +1752,7 @@ otherwise uses canonical read-line."
                                   #\Escape row-number row #\Escape))
                  (if (ui-input-active-p ui)
                      (format out "~C[?25h~C[~D;~DH"
-                             #\Escape #\Escape height cursor-column)
+                             #\Escape #\Escape (1- height) cursor-column)
                      (format out "~C[?25l" #\Escape))
                  (ui-write-raw ui (get-output-stream-string out)))))
         (setf (ui-rendering-p ui) nil)))))

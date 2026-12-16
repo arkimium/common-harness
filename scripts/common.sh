@@ -41,7 +41,7 @@ detect_arch() {
 }
 
 read_version() {
-  sed -n 's/.*:version "\([^"]*\)".*/\1/p' "$1/common-harness.asd" | head -n 1
+  sed -n 's/^(defparameter +version+ "\([^"]*\)".*/\1/p' "$1/src/settings.lisp" | head -n 1
 }
 
 shell_quote() {

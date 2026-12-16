@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.2 - NASCENCE"
+RELEASE_NAME = "Common Harness v0.0.2-patch1 - NASCENCE"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -46,6 +46,7 @@ def base_env(env_remove: tuple[str, ...] = ()) -> dict[str, str]:
     env = os.environ.copy()
     env["NO_COLOR"] = "1"
     env["MOCK_KEY"] = "test-key"
+    env["COMMON_HARNESS_NO_UPDATE_CHECK"] = "1"
     for name in env_remove:
         env.pop(name, None)
     return env
@@ -256,6 +257,11 @@ def version_and_help_test(root: Path) -> None:
     help_result = run_cli("--help", cwd=root)
     check(help_result.returncode == 0, "help exits zero", help_result.stderr)
     check(RELEASE_NAME in help_result.stdout, "release name in help")
+    check("Usage: cm [options]" in help_result.stdout, "help uses cm command")
+    check("sbcl --script" not in help_result.stdout,
+          "help omits sbcl usage line", help_result.stdout)
+    check("Usage: common-harness" not in help_result.stdout,
+          "help omits old common-harness usage line", help_result.stdout)
     for provider in ("ollama", "lm-studio", "kimi-cn", "minimax", "qwen",
                      "zai", "xai", "nvidia", "openrouter", "vercel",
                      "google", "opencode"):
@@ -477,6 +483,7 @@ def banner_and_commands_test(server: MockServer, root: Path) -> None:
         "/PERMISSIONS readonly\n"
         "/SWITCH expert\n"
         "/PERMISSIONS allow\n"
+        "/HELP\n"
         "/EXIT\n"
         "/WQ\n"
     )
@@ -489,6 +496,14 @@ def banner_and_commands_test(server: MockServer, root: Path) -> None:
           "TUI shows Workspace line", result.stdout)
     check("Model: openai/mock-openai in expert with high thinking" in result.stdout,
           "TUI shows Model line with agent and thinking", result.stdout)
+    check("skills: skill0" in result.stdout, "TUI shows skills line", result.stdout)
+    check("I am Common Harness" not in result.stdout,
+          "TUI hides skill0 instructions", result.stdout)
+    check("/help commands · Tab completes · Ctrl+E expand · quit" in result.stdout,
+          "TUI shows updated help hint", result.stdout)
+    check("Esc interrupts" not in result.stdout and "F5 retries" not in result.stdout,
+          "TUI hint omits Esc/F5", result.stdout)
+    check("/restart" in result.stdout, "/help lists restart", result.stdout)
     check("lisp-agent" not in result.stdout.lower(),
           "TUI no longer shows lisp-agent", result.stdout)
     check("Model: openai/mock-openai in expert with low thinking" in result.stdout,
@@ -719,7 +734,9 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
             return output.decode("utf-8", "ignore")
 
         started = read_until(
-            lambda data: b"openai/mock-openai" in data and b"/64K" in data
+            lambda data: b"openai/mock-openai" in data
+            and b"/64K" in data
+            and b"\x1b[?25h\x1b[23;" in data
         )
         check(started, "fullscreen TUI renders status line", decoded()[-600:])
         check(b"\x1b[?1049h" in output, "enters alternate screen")
@@ -728,6 +745,15 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
               "status shows provider/model/thinking/speed")
         check("/64K $0.000000" in status,
               "status shows compact context and cost")
+        check(b"\x1b[?25h\x1b[23;" in output,
+              "cursor is placed on the input row (height - 1)")
+        check("skills: skill0" in status, "banner shows skills line")
+        check("I am Common Harness" not in status,
+              "banner hides skill0 content")
+        check("/help commands · Tab completes · Ctrl+E expand · quit" in status,
+              "banner help hint uses updated text")
+        check("Esc interrupts" not in status and "F5 retries" not in status,
+              "banner omits Esc/F5 hints")
 
         send(b"write the file\n")
         completed = read_until(
@@ -1423,6 +1449,159 @@ def permission_popup_pty_test(server: MockServer, root: Path) -> None:
                   "permission popup exits zero")
 
 
+def restart_pty_test(server: MockServer, root: Path) -> None:
+    print("\n-- /restart preserves current session --")
+    if os.name != "posix":
+        print("ok   restart test skipped on non-POSIX host")
+        return
+    settings_path = root / "restart-settings.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(root / "restart-credentials.json")
+    document["sessions_dir"] = str(root / "restart-sessions")
+    write_settings(settings_path, document)
+    work = root / "restart-work"
+    work.mkdir()
+    server.clear()
+    with PtySession(settings_path, "openai", work, rows=26, cols=110) as session:
+        started = session.read_until(lambda data: b"/64K" in data, timeout=15.0)
+        check(started, "restart test starts", session.text()[-500:])
+        session.send(b"write the file\n")
+        answered = session.read_until(lambda data: b"FILE_OK" in data, timeout=20.0)
+        check(answered, "first turn completes before restart", session.text()[-800:])
+        session.read_until(lambda data: False, timeout=0.3)
+        before_restart = len(session.output)
+        session.send(b"/restart\n")
+        restarted = session.read_until(
+            lambda data: b"\x1b[?1049h" in bytes(data[before_restart:])
+            and b"openai/mock-openai" in bytes(data[before_restart:]),
+            timeout=20.0,
+        )
+        check(restarted, "restart launches a fresh fullscreen session",
+              session.text()[-1000:])
+        restarted_text = bytes(session.output[before_restart:]).decode(
+            "utf-8", "ignore"
+        )
+        check("write the file" in restarted_text,
+              "restart restores the previous conversation", restarted_text[-800:])
+        requests_before = len(server.requests)
+        before_follow = len(session.output)
+        session.send(b"follow up\n")
+        followed = session.read_until(
+            lambda data: len(server.requests) > requests_before,
+            timeout=15.0,
+        )
+        check(followed, "restarted session accepts follow-up", session.text()[-800:])
+        if len(server.requests) > requests_before:
+            body = server.requests[requests_before]["body"]
+            check(any("write the file" in json.dumps(message)
+                      for message in body.get("messages", [])),
+                  "follow-up request keeps old conversation context",
+                  json.dumps(body.get("messages", []))[:1500])
+        followed_text = session.read_until(
+            lambda data: b"FILE_OK" in bytes(data[before_follow:]),
+            timeout=20.0,
+        )
+        check(followed_text, "follow-up answer completes after restart",
+              session.text()[-800:])
+        session.send(b"/wq\n")
+        exited, status = session.wait_exit(timeout=10.0)
+        check(exited, "restarted session exits")
+        if exited and status is not None:
+            check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
+                  "restarted session exits zero")
+
+
+def auto_update_pty_test(server: MockServer, root: Path) -> None:
+    print("\n-- Automatic update check, progress, and apply notice --")
+    if os.name != "posix":
+        print("ok   auto update test skipped on non-POSIX host")
+        return
+    settings_path = root / "auto-update-settings.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(root / "auto-update-credentials.json")
+    document["sessions_dir"] = str(root / "auto-update-sessions")
+    write_settings(settings_path, document)
+    work = root / "auto-update-work"
+    work.mkdir()
+    env_add = {
+        "COMMON_HARNESS_NO_UPDATE_CHECK": "0",
+        "COMMON_HARNESS_UPDATE_API_BASE": f"http://127.0.0.1:{server.port}",
+    }
+    server.clear()
+    server.state.release_payload = {
+        "tag_name": "v0.0.2-patch2",
+        "name": "Common Harness v0.0.2-patch2 - NASCENCE",
+        "html_url": f"http://127.0.0.1:{server.port}/release",
+        "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
+        "zipball_url": None,
+        "assets": [],
+    }
+    server.state.release_asset = b"x" * 320000
+    server.state.release_delay = 0.05
+    with PtySession(settings_path, "openai", work, rows=30, cols=110,
+                    env_add=env_add) as session:
+        offered = session.read_until(
+            lambda data: b"Download it now?" in data, timeout=15.0
+        )
+        check(offered, "startup auto check offers newer release",
+              session.text()[-1200:])
+        check("Update available" in session.text(),
+              "update offer uses a popup window")
+        session.send(b"y")
+        downloading = session.read_until(
+            lambda data: b"Downloading Common Harness v0.0.2-patch2" in data,
+            timeout=10.0,
+        )
+        check(downloading, "agreed download starts automatically",
+              session.text()[-1200:])
+        progress = session.read_until(
+            lambda data: b"KB" in data or b"%" in data,
+            timeout=10.0,
+        )
+        check(progress, "download progress appears in fixed top line",
+              session.text()[-1200:])
+        done_text = "Update v0.0.2-patch2 downloaded — run /update to apply"
+        done = session.read_until(
+            lambda data: done_text.encode() in data, timeout=20.0
+        )
+        check(done, "download completion prompts /update",
+              session.text()[-1200:])
+        noticed = session.read_until(
+            lambda data: b"Update v0.0.2-patch2 downloaded. Run /update to apply." in data,
+            timeout=5.0,
+        )
+        check(noticed, "download completion notice shown", session.text()[-1200:])
+        session.send(b"/wq\n")
+        exited, status = session.wait_exit()
+        check(exited, "auto update session exits")
+        if exited and status is not None:
+            check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
+                  "auto update session exits zero")
+
+    server.clear()
+    server.state.release_payload = {
+        "tag_name": "v0.0.2-patch1",
+        "name": "Common Harness v0.0.2-patch1 - NASCENCE",
+        "html_url": f"http://127.0.0.1:{server.port}/release",
+        "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
+        "zipball_url": None,
+        "assets": [],
+    }
+    with PtySession(settings_path, "openai", work, rows=30, cols=110,
+                    env_add=env_add) as session:
+        started = session.read_until(
+            lambda data: b"openai/mock-openai" in data, timeout=15.0
+        )
+        check(started, "current-version update check starts")
+        session.read_until(lambda data: False, timeout=1.0)
+        text = session.text()
+        check("Download it now?" not in text and "Update available" not in text
+              and "Downloading Common Harness" not in text,
+              "current version shows no update notification", text[-800:])
+        session.send(b"/wq\n")
+        session.wait_exit()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="common-harness-integration-") as temporary:
         root = Path(temporary)
@@ -1450,6 +1629,8 @@ def main() -> int:
             interactive_features_pty_test(server, root)
             interrupt_retry_pty_test(server, root)
             permission_popup_pty_test(server, root)
+            restart_pty_test(server, root)
+            auto_update_pty_test(server, root)
             fullscreen_tui_test(server, root)
             auth_test(server, root)
             permissions_test(server, root)

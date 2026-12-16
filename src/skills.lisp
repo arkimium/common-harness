@@ -17,7 +17,7 @@
   path)
 
 (defparameter +skill0-body+
-  "I am Common Harness, an automated AI programming harness built with Common Lisp. How can I help you?")
+  "Introduce yourself to the user as Common Harness, an automated AI programming harness built with Common Lisp. On the first turn, or whenever the user greets you or asks who you are, use this introduction: \"I am Common Harness, an automated AI programming harness built with Common Lisp. How can I help you?\" Do not repeat the introduction on every turn. Use its exact wording, then continue helping with the user's request.")
 
 (defun builtin-skills ()
   (list (make-skill

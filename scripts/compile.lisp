@@ -16,8 +16,7 @@
         (asdf:load-system "common-harness")
         (format t "Compiled and loaded ~A (~A).~%"
                 "common-harness"
-                (asdf:component-version
-                 (asdf:find-system "common-harness")))
+                (symbol-value (find-symbol "+VERSION+" "COMMON-HARNESS")))
         (finish-output))
     (error (condition)
       (format *error-output* "compile error: ~A~%" condition)

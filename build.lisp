@@ -17,8 +17,8 @@
            (t
             (merge-pathnames "dist/" *build-directory*))))
        (filename (if (common-harness::windows-p)
-                     "common-harness.exe"
-                     "common-harness"))
+                     "cm.exe"
+                     "cm"))
        (output (merge-pathnames filename output-directory)))
   (flet ((entry-point ()
            (uiop:quit
