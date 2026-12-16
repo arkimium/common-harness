@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.2-patch1 - NASCENCE** is a coding-agent harness written in Common
+**Common Harness v0.0.2-patch2 - NASCENCE** is a coding-agent harness written in Common
 Lisp. It provides a fullscreen terminal chat loop with live slash-command and
 option completion, streaming thought/tool transcripts, ESC interruption and F5
 retry, file/search/shell tools, built-in and custom agents, API-key login with
@@ -45,7 +45,7 @@ Build the standalone executable release:
 ```sh
 make release
 ./dist/cm --version
-# Common Harness v0.0.2-patch1 - NASCENCE
+# Common Harness v0.0.2-patch2 - NASCENCE
 ```
 
 ### Cross-platform build, config, compile, and install scripts
@@ -118,7 +118,7 @@ Provider selection and model can also come from `COMMON_HARNESS_PROVIDER`,
 Interactive sessions on a TTY open a fullscreen alternate-screen UI with
 clearly separated regions:
 
-- top header: `Common Harness v0.0.2-patch1 - NASCENCE · Workspace: {path}`;
+- top header: `Common Harness v0.0.2-patch2 - NASCENCE · Workspace: {path}`;
 - a `skills: ...` line and `/help commands · Tab completes · Ctrl+E expand · quit` hint;
 - scrollable transcript with distinct bordered blocks for user messages,
   assistant prose, thinking blocks, tool/commands, shell output, notices,
@@ -179,7 +179,7 @@ Settings use general programming defaults: `theme=nascence`,
 Non-TTY/piped runs keep plain line output. The interactive banner in that mode is:
 
 ```text
-Common Harness v0.0.2-patch1 - NASCENCE
+Common Harness v0.0.2-patch2 - NASCENCE
 Workspace: /home/celinina/Projects/common-harness
 Model: deepseek/deepseek-v4-pro in expert with high thinking
 skills: skill0

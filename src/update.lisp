@@ -591,35 +591,35 @@ Returns :current, :available, or :updated."
     (unless (and (stringp latest) (plusp (length latest)))
       (error 'common-harness-error
              :message "GitHub release did not include a version tag."))
-    (ui-info ui "Common Harness current: v~A · latest: v~A"
-             +version+ latest)
     (let ((comparison (compare-versions latest +version+)))
       (cond
         ((<= comparison 0)
-         (ui-info ui "Common Harness is up to date (v~A)." +version+)
+         (ui-info ui "Common Harness v~A · latest v~A · up to date"
+                  +version+ latest)
          :current)
         (t
-         (ui-info ui "Newer release available: ~A"
-                  (or (getf release :name) latest))
-         (when (getf release :html-url)
-           (ui-info ui "Release page: ~A" (getf release :html-url)))
          (if check-only
              (progn
-               (ui-info ui "Run /update without arguments to install it.")
+               (ui-info ui
+                        "Common Harness v~A → v~A · update available — Run /update to install"
+                        +version+ latest)
                :available)
-             (let ((progress
-                     (lambda (bytes total)
-                       (when (and ui (ui-fullscreen-p ui))
-                         (ui-set-update-status
-                          ui (format-download-status release bytes total))))))
-               (unwind-protect
-                    (let ((message
-                            (if *update-applier*
-                                (funcall *update-applier* release)
-                                (apply-release-update release
-                                                      :on-progress progress))))
-                      (setf *staged-update* nil)
-                      (when ui (ui-set-update-status ui nil))
-                      (ui-info ui "~A" message)
-                      :updated)
-                 (when ui (ui-set-update-status ui nil))))))))))
+             (progn
+               (ui-info ui "Common Harness v~A → v~A · updating..."
+                        +version+ latest)
+               (let ((progress
+                       (lambda (bytes total)
+                         (when (and ui (ui-fullscreen-p ui))
+                           (ui-set-update-status
+                            ui (format-download-status release bytes total))))))
+                 (unwind-protect
+                      (let ((message
+                              (if *update-applier*
+                                  (funcall *update-applier* release)
+                                  (apply-release-update release
+                                                        :on-progress progress))))
+                        (setf *staged-update* nil)
+                        (when ui (ui-set-update-status ui nil))
+                        (ui-info ui "~A" message)
+                        :updated)
+                   (when ui (ui-set-update-status ui nil)))))))))))

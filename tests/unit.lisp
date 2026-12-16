@@ -1063,17 +1063,20 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.2" :tag "v0.0.2" :name "Common Harness v0.0.2"
+              (list :version "0.0.2-patch2" :tag "v0.0.2-patch2"
+                    :name "Common Harness v0.0.2-patch2"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
-      (let ((stream (make-string-output-stream))
-            (ui (make-ui settings :stream (make-string-output-stream))))
-        (declare (ignore ui))
-        (let ((ui2 (make-ui settings :stream stream)))
-          (check-equal :current (update-common-harness ui2)
-                       "update reports current version")
-          (ok (search "up to date" (get-output-stream-string stream))
-              "update up-to-date message"))))
+      (let* ((stream (make-string-output-stream))
+             (ui2 (make-ui settings :stream stream)))
+        (check-equal :current (update-common-harness ui2)
+                     "update reports current version")
+        (let ((text (get-output-stream-string stream)))
+          (ok (search "Common Harness v0.0.2-patch2 · latest v0.0.2-patch2 · up to date"
+                      text)
+              "update up-to-date message")
+          (check-equal 1 (count #\Newline text)
+                       "update up-to-date output is one compact line"))))
     (let* ((newer (list :version "0.1.0" :tag "v0.1.0"
                         :name "Common Harness v0.1.0"
                         :html-url "https://example.test/release"
@@ -1084,8 +1087,12 @@ SECRET_SKILL_TOKEN
         (check-equal :available
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
-        (ok (search "Run /update" (get-output-stream-string stream))
-            "update check-only hint"))
+        (let ((text (get-output-stream-string stream)))
+          (ok (search "Common Harness v0.0.2-patch2 → v0.1.0 · update available — Run /update to install"
+                      text)
+              "update check-only hint")
+          (check-equal 1 (count #\Newline text)
+                       "update check-only output is one compact line")))
       (let* ((stream (make-string-output-stream))
              (ui (make-ui settings :stream stream))
              (*update-applier* (lambda (release)
@@ -1174,8 +1181,8 @@ SECRET_SKILL_TOKEN
       (let ((*source-root* fake-root))
         (let ((message
                 (apply-release-update
-                 (list :version "0.0.2-patch1" :tag "v0.0.2-patch1"
-                       :name "Common Harness v0.0.2-patch1"
+                 (list :version "0.0.2-patch2" :tag "v0.0.2-patch2"
+                       :name "Common Harness v0.0.2-patch2"
                        :html-url "https://example.test/release"
                        :tarball-url "https://example.test/source.tar.gz"
                        :zipball-url nil :assets nil)
