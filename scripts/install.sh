@@ -110,8 +110,14 @@ if [ "$NO_CONFIG" -eq 0 ]; then
   mkdir -p "$CONFIG_DIR"
   SETTINGS_FILE="$CONFIG_DIR/settings.json"
   if [ ! -f "$SETTINGS_FILE" ]; then
-    if [ -f "$ASSET_DIR/settings.example.json" ]; then
-      cp "$ASSET_DIR/settings.example.json" "$SETTINGS_FILE"
+    SETTINGS_SOURCE=""
+    if [ -f "$ASSET_DIR/settings.json" ]; then
+      SETTINGS_SOURCE="$ASSET_DIR/settings.json"
+    elif [ -f "$ASSET_DIR/settings.example.json" ]; then
+      SETTINGS_SOURCE="$ASSET_DIR/settings.example.json"
+    fi
+    if [ -n "$SETTINGS_SOURCE" ]; then
+      cp "$SETTINGS_SOURCE" "$SETTINGS_FILE"
       chmod 600 "$SETTINGS_FILE" 2>/dev/null || true
       log "Created config:       $SETTINGS_FILE"
     fi
@@ -119,12 +125,17 @@ if [ "$NO_CONFIG" -eq 0 ]; then
     log "Kept existing config: $SETTINGS_FILE"
   fi
 
-  SKILL_SOURCE="$ASSET_DIR/skills/code-review"
-  SKILL_TARGET="$CONFIG_DIR/skills/code-review"
-  if [ -f "$SKILL_SOURCE/SKILL.md" ] && [ ! -f "$SKILL_TARGET/SKILL.md" ]; then
-    mkdir -p "$SKILL_TARGET"
-    cp "$SKILL_SOURCE/SKILL.md" "$SKILL_TARGET/SKILL.md"
-    log "Installed skill:      $SKILL_TARGET"
+  if [ -d "$ASSET_DIR/skills" ]; then
+    mkdir -p "$CONFIG_DIR/skills"
+    for skill_dir in "$ASSET_DIR"/skills/*/; do
+      [ -d "$skill_dir" ] || continue
+      skill_dir=${skill_dir%/}
+      skill_name=$(basename "$skill_dir")
+      if [ ! -e "$CONFIG_DIR/skills/$skill_name" ]; then
+        cp -R "$skill_dir" "$CONFIG_DIR/skills/$skill_name"
+        log "Installed skill:      $CONFIG_DIR/skills/$skill_name"
+      fi
+    done
   fi
 fi
 

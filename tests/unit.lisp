@@ -1190,16 +1190,28 @@ SECRET_SKILL_TOKEN
                "later patch compares newer")
   (check-equal 1 (compare-versions "0.0.3" "0.0.2-patch9")
                "minor version compares newer than patch")
+  (check-equal -1 (compare-versions "0.0.3-rc1" "0.0.3")
+               "release candidate compares older than final")
+  (check-equal 1 (compare-versions "0.0.3" "0.0.3-rc1")
+               "final release compares newer than release candidate")
+  (check-equal -1 (compare-versions "0.0.3-rc1" "0.0.3-rc2")
+               "earlier release candidate compares older")
+  (check-equal 1 (compare-versions "0.0.3-rc2" "0.0.3-rc1")
+               "later release candidate compares newer")
+  (check-equal 0 (compare-versions "v0.0.3-rc1" "0.0.3-rc1")
+               "release candidate equality")
   (check-equal "0.0.2" (release-version-from-tag "v0.0.2") "release tag parse")
   (check-equal "0.0.2-patch1" (release-version-from-tag "v0.0.2-patch1")
                "patch release tag parse")
+  (check-equal "0.0.3-rc1" (release-version-from-tag "v0.0.3-rc1")
+               "release candidate tag parse")
   (ok (search "50%" (format-download-status (list :version "0.1.0") 50 100))
       "download progress formats percentage")
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.3" :tag "v0.0.3"
-                    :name "Common Harness v0.0.3"
+              (list :version "0.0.3-rc1" :tag "v0.0.3-rc1"
+                    :name "Common Harness v0.0.3-rc1 - NASCENSE-2"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1207,7 +1219,7 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3 · latest v0.0.3 · up to date"
+          (ok (search "Common Harness v0.0.3-rc1 · latest v0.0.3-rc1 · up to date"
                       text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
@@ -1223,7 +1235,7 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3 → v0.1.0 · update available — Run /update to install"
+          (ok (search "Common Harness v0.0.3-rc1 → v0.1.0 · update available — Run /update to install"
                       text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)

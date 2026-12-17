@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to rebuild/publish (for example v0.0.3)"
+        description: "Release tag to rebuild/publish (for example v0.0.3-rc1)"
         required: true
         type: string
 
@@ -18,6 +18,7 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -25,36 +26,108 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-latest
             family: posix
+            mode: native
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             family: posix
+            mode: native
+          - platform: linux-x86
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/386
+            docker_image: debian:sid
+          - platform: linux-arm
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/arm/v7
+            docker_image: debian:sid
+          - platform: linux-ppc64le
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/ppc64le
+            docker_image: debian:sid
+          - platform: linux-riscv64
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/riscv64
+            docker_image: debian:sid
+          - platform: linux-s390x
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/s390x
+            docker_image: debian:sid
+          - platform: linux-loongarch64
+            runner: ubuntu-latest
+            family: posix
+            mode: qemu
+            docker_platform: linux/loong64
+            docker_image: ghcr.io/loong64/debian:forky
           - platform: macos-x86_64
             runner: macos-15-intel
             family: posix
+            mode: native
           - platform: macos-arm64
             runner: macos-latest
             family: posix
+            mode: native
           - platform: windows-x86_64
             runner: windows-latest
             family: windows
+            mode: native
           - platform: windows-arm64
             runner: windows-11-arm
             family: windows
+            mode: native
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
+      - name: Register QEMU emulators
+        if: matrix.mode == 'qemu'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+
       - name: Build native executable (POSIX)
-        if: matrix.family == 'posix'
+        if: matrix.family == 'posix' && matrix.mode == 'native'
         shell: bash
         run: |
+          set -euo pipefail
           chmod +x scripts/*.sh
           ./scripts/build.sh --clean
           binary=$(find dist/release -maxdepth 2 -type f -name cm | head -n 1)
           test -n "$binary"
           "$binary" --version
+
+      - name: Build native executable (QEMU Linux)
+        if: matrix.family == 'posix' && matrix.mode == 'qemu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "${{ matrix.docker_platform }}" \
+            --security-opt seccomp=unconfined \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            "${{ matrix.docker_image }}" \
+            bash -lc '
+              set -euo pipefail
+              apt-get update
+              apt-get install -y --no-install-recommends sbcl curl ca-certificates tar gzip
+              chmod +x scripts/*.sh
+              ./scripts/build.sh --clean
+              ./dist/cm --version
+              chown -R "${HOST_UID}:${HOST_GID}" dist build 2>/dev/null || true
+            '
 
       - name: Build native executable (Windows)
         if: matrix.family == 'windows'
@@ -94,35 +167,103 @@ jobs:
       - name: Prepare release metadata
         shell: bash
         run: |
+          set -euo pipefail
           tag="$GITHUB_REF_NAME"
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             tag="${{ inputs.tag }}"
           fi
-          title=$(sed -n 's/^(defparameter +release-name+ "\([^"]*\)".*/\1/p' src/settings.lisp | head -n 1)
+          version=$(sed -n 's/^[[:space:]]*(defparameter[[:space:]]*+version+[[:space:]]*"\([^"]*\)".*/\1/p' src/settings.lisp | head -n 1)
+          title=$(sed -n 's/^[[:space:]]*(defparameter[[:space:]]*+release-name+[[:space:]]*"\([^"]*\)".*/\1/p' src/settings.lisp | head -n 1)
           if [ -z "$title" ]; then
             title="Common Harness $tag"
           fi
+          if [ -n "$version" ] && [ "$tag" != "v$version" ]; then
+            echo "::error::release tag $tag does not match source version v$version"
+            exit 1
+          fi
+          prerelease=0
+          if [ -n "$version" ] && [ "${version#*-}" != "$version" ]; then
+            prerelease=1
+          fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_PRERELEASE=$prerelease" >> "$GITHUB_ENV"
 
           cd artifacts
           ls -la
+          python3 - <<'PY'
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          archives = sorted(
+              p for p in Path('.').iterdir()
+              if p.is_file() and (p.name.endswith('.tar.gz') or p.name.endswith('.zip'))
+          )
+          if not archives:
+              sys.exit('no release archives found')
+
+          allowed_top = {'cm', 'cm.exe', 'settings.json', 'skills'}
+          for archive in archives:
+              if archive.name.endswith('.zip'):
+                  with zipfile.ZipFile(archive) as bundle:
+                      raw_names = bundle.namelist()
+              else:
+                  with tarfile.open(archive, 'r:gz') as bundle:
+                      raw_names = bundle.getnames()
+              entries = set()
+              for raw in raw_names:
+                  name = raw.replace('\\', '/')
+                  while name.startswith('./'):
+                      name = name[2:]
+                  name = name.rstrip('/')
+                  if name and name != '.':
+                      entries.add(name)
+              top = {entry.split('/')[0] for entry in entries}
+              binaries = {entry for entry in entries if '/' not in entry and entry in ('cm', 'cm.exe')}
+              if not binaries:
+                  sys.exit(f'{archive.name}: missing cm/cm.exe')
+              if 'settings.json' not in entries:
+                  sys.exit(f'{archive.name}: missing settings.json')
+              if 'skills' not in top or not any(entry.startswith('skills/') for entry in entries):
+                  sys.exit(f'{archive.name}: missing or empty skills directory')
+              extra = top - allowed_top
+              if extra:
+                  sys.exit(f'{archive.name}: unexpected package entries {sorted(extra)}')
+              print(f'{archive.name}: {sorted(top)}')
+          PY
+
           sha256sum *.tar.gz *.zip > SHA256SUMS
           cat SHA256SUMS
 
+          site_url="https://arkimium.github.io/common-harness"
           {
             printf '%s\n\n' "$title"
-            printf 'Pre-built Common Harness binaries for Linux, macOS, and Windows.\n\n'
+            printf 'Pre-built Common Harness binary with bundled `skills/` and `settings.json` for Linux, macOS, and Windows.\n\n'
             printf '### Install\n\n'
-            printf 'POSIX (Linux/macOS):\n\n'
-            printf '```sh\n'
-            printf 'curl -fsSL https://raw.githubusercontent.com/arkimium/common-harness/%s/scripts/install-release.sh | sh\n' "$tag"
-            printf '```\n\n'
-            printf 'Windows PowerShell:\n\n'
-            printf '```powershell\n'
-            printf 'irm https://raw.githubusercontent.com/arkimium/common-harness/%s/scripts/install-release.ps1 | iex\n' "$tag"
-            printf '```\n\n'
-            printf 'Installers detect the host OS/architecture, download the matching archive, verify `SHA256SUMS`, and install `cm`.\n'
+            if [ "$prerelease" -eq 1 ]; then
+              printf 'This is a pre-release. Install this exact version with:\n\n'
+              printf 'POSIX (Linux/macOS):\n\n'
+              printf '```sh\n'
+              printf 'curl -fsSL %s/install | sh -s -- --version %s\n' "$site_url" "$version"
+              printf '```\n\n'
+              printf 'Windows PowerShell:\n\n'
+              printf '```powershell\n'
+              printf '& ([scriptblock]::Create((irm %s/install.ps1))) -Version %s\n' "$site_url" "$version"
+              printf '```\n\n'
+            else
+              printf 'POSIX (Linux/macOS):\n\n'
+              printf '```sh\n'
+              printf 'curl -fsSL %s/install | sh\n' "$site_url"
+              printf '```\n\n'
+              printf 'Windows PowerShell:\n\n'
+              printf '```powershell\n'
+              printf 'irm %s/install.ps1 | iex\n' "$site_url"
+              printf '```\n\n'
+            fi
+            printf 'Installers detect the host OS/architecture, download the matching archive, verify `SHA256SUMS`, install `cm`, and copy `settings.json` and `skills/` when missing.\n'
           } > "$GITHUB_WORKSPACE/release-notes.md"
 
       - name: Publish release
@@ -130,12 +271,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
+          extra=()
+          if [ "$RELEASE_PRERELEASE" = "1" ]; then
+            extra+=(--prerelease --latest=false)
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber artifacts/*
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$RELEASE_TITLE" --notes-file release-notes.md
+              --title "$RELEASE_TITLE" --notes-file release-notes.md "${extra[@]}"
           else
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$RELEASE_TITLE" --notes-file release-notes.md \
+              --title "$RELEASE_TITLE" --notes-file release-notes.md "${extra[@]}" \
               --target "$GITHUB_SHA" artifacts/*
           fi

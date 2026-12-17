@@ -128,7 +128,7 @@ fi
 [ -n "$ARCH" ] || die "CPU architecture must not be empty"
 PLATFORM="$OS-$ARCH"
 VERSION=$(read_version "$ROOT_DIR")
-[ -n "$VERSION" ] || die "Could not read :version from $ROOT_DIR/common-harness.asd"
+[ -n "$VERSION" ] || die "Could not read +version+ from $ROOT_DIR/src/settings.lisp"
 SBCL_VERSION=$("$SBCL_PATH" --version 2>&1 | head -n 1)
 SBCL_ARCH=$(sbcl_runtime_arch "$SBCL_PATH")
 if [ -n "$SBCL_ARCH" ] && [ "$SBCL_ARCH" != "unknown" ] && [ "$SBCL_ARCH" != "$ARCH" ]; then

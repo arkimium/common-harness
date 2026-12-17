@@ -85,22 +85,29 @@ Write-Host "Installed executable: $(Join-Path $binDir $binName)"
 if (-not $NoConfig) {
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     $settingsPath = Join-Path $ConfigDir "settings.json"
-    $examplePath = Join-Path $assetDir "settings.example.json"
     if (-not (Test-Path $settingsPath)) {
-        if (Test-Path $examplePath) {
-            Copy-Item -Force $examplePath $settingsPath
+        $settingsSource = Join-Path $assetDir "settings.json"
+        if (-not (Test-Path -LiteralPath $settingsSource)) {
+            $settingsSource = Join-Path $assetDir "settings.example.json"
+        }
+        if (Test-Path -LiteralPath $settingsSource) {
+            Copy-Item -Force $settingsSource $settingsPath
             Write-Host "Created config:       $settingsPath"
         }
     } else {
         Write-Host "Kept existing config: $settingsPath"
     }
-    $skillSource = Join-Path $assetDir "skills/code-review/SKILL.md"
-    $skillDir = Join-Path $ConfigDir "skills/code-review"
-    $skillTarget = Join-Path $skillDir "SKILL.md"
-    if ((Test-Path $skillSource) -and -not (Test-Path $skillTarget)) {
-        New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
-        Copy-Item -Force $skillSource $skillTarget
-        Write-Host "Installed skill:      $skillDir"
+    $skillsSource = Join-Path $assetDir "skills"
+    if (Test-Path -LiteralPath $skillsSource) {
+        $skillsDir = Join-Path $ConfigDir "skills"
+        New-Item -ItemType Directory -Force -Path $skillsDir | Out-Null
+        foreach ($skill in (Get-ChildItem -Directory -LiteralPath $skillsSource)) {
+            $skillTarget = Join-Path $skillsDir $skill.Name
+            if (-not (Test-Path -LiteralPath $skillTarget)) {
+                Copy-Item -Recurse -Force $skill.FullName $skillTarget
+                Write-Host "Installed skill:      $skillTarget"
+            }
+        }
     }
 }
 

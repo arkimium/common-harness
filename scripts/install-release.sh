@@ -24,7 +24,7 @@ Common Harness release asset from GitHub, verify its SHA-256 checksum when
 SHA256SUMS is published, and install it for the current user.
 
 Options:
-  --version VER      Release version (default: latest GitHub release; "latest" allowed)
+  --version VER      Release version (default: latest GitHub release; "latest" allowed; pre-releases need the exact version)
   --prefix DIR       Install prefix; binary goes to DIR/bin (default: \$PREFIX or ~/.local)
   --config-dir DIR   Config dir (default: \$COMMON_HARNESS_CONFIG_DIR or \$XDG_CONFIG_HOME/common-harness)
   --os OS            Override detected OS (linux, macos, ...)
@@ -40,8 +40,8 @@ Environment:
   COMMON_HARNESS_RELEASE_DOWNLOAD_BASE, PREFIX, COMMON_HARNESS_CONFIG_DIR.
 
 Examples:
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install-release.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install-release.sh | sh -s -- --version 0.0.3
+  curl -fsSL https://arkimium.github.io/common-harness/install | sh
+  curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.3-rc1
 EOF
 }
 
@@ -274,19 +274,32 @@ log "Installed executable: $INSTALL_BIN"
 if [ "$NO_CONFIG" -eq 0 ]; then
   mkdir -p "$CONFIG_DIR"
   SETTINGS_FILE="$CONFIG_DIR/settings.json"
-  if [ ! -f "$SETTINGS_FILE" ] && [ -f "$PKG_DIR/settings.example.json" ]; then
-    cp "$PKG_DIR/settings.example.json" "$SETTINGS_FILE"
-    chmod 600 "$SETTINGS_FILE" 2>/dev/null || true
-    log "Created config:       $SETTINGS_FILE"
-  elif [ -f "$SETTINGS_FILE" ]; then
+  if [ ! -f "$SETTINGS_FILE" ]; then
+    SETTINGS_SOURCE=""
+    if [ -f "$PKG_DIR/settings.json" ]; then
+      SETTINGS_SOURCE="$PKG_DIR/settings.json"
+    elif [ -f "$PKG_DIR/settings.example.json" ]; then
+      SETTINGS_SOURCE="$PKG_DIR/settings.example.json"
+    fi
+    if [ -n "$SETTINGS_SOURCE" ]; then
+      cp "$SETTINGS_SOURCE" "$SETTINGS_FILE"
+      chmod 600 "$SETTINGS_FILE" 2>/dev/null || true
+      log "Created config:       $SETTINGS_FILE"
+    fi
+  else
     log "Kept existing config: $SETTINGS_FILE"
   fi
-  SKILL_SOURCE="$PKG_DIR/skills/code-review/SKILL.md"
-  SKILL_TARGET="$CONFIG_DIR/skills/code-review/SKILL.md"
-  if [ -f "$SKILL_SOURCE" ] && [ ! -f "$SKILL_TARGET" ]; then
-    mkdir -p "$(dirname "$SKILL_TARGET")"
-    cp "$SKILL_SOURCE" "$SKILL_TARGET"
-    log "Installed skill:      $(dirname "$SKILL_TARGET")"
+  if [ -d "$PKG_DIR/skills" ]; then
+    mkdir -p "$CONFIG_DIR/skills"
+    for skill_dir in "$PKG_DIR"/skills/*/; do
+      [ -d "$skill_dir" ] || continue
+      skill_dir=${skill_dir%/}
+      skill_name=$(basename "$skill_dir")
+      if [ ! -e "$CONFIG_DIR/skills/$skill_name" ]; then
+        cp -R "$skill_dir" "$CONFIG_DIR/skills/$skill_name"
+        log "Installed skill:      $CONFIG_DIR/skills/$skill_name"
+      fi
+    done
   fi
 fi
 

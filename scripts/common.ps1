@@ -223,7 +223,7 @@ function Read-PlatformEnv {
 function Get-SbclRuntimeArch {
     param([string]$SbclPath)
     if (-not $SbclPath -or -not (Test-Path -LiteralPath $SbclPath)) { return "" }
-    $program = "(progn (write (cond ((member :arm64 *features*) 'arm64) ((member :aarch64 *features*) 'arm64) ((member :x86-64 *features*) 'x86-64) ((member :x86 *features*) 'x86) ((member :arm *features*) 'arm) ((member :ppc64 *features*) 'ppc64) ((member :riscv64 *features*) 'riscv64) (t 'unknown))) (terpri))"
+    $program = "(progn (write (cond ((member :arm64 *features*) 'arm64) ((member :aarch64 *features*) 'arm64) ((member :x86-64 *features*) 'x86-64) ((member :x86 *features*) 'x86) ((member :arm *features*) 'arm) ((member :ppc64 *features*) (if (member :little-endian *features*) 'ppc64le 'ppc64)) ((member :ppc *features*) 'ppc) ((member :riscv64 *features*) 'riscv64) ((member :riscv *features*) 'riscv64) ((member :s390x *features*) 's390x) ((member :loongarch64 *features*) 'loongarch64) ((member :loongarch *features*) 'loongarch64) (t 'unknown))) (terpri))"
     try {
         $output = & $SbclPath --noinform --non-interactive --eval $program 2>$null
     } catch {

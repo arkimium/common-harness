@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Common Harness</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    body { max-width: 760px; margin: 3rem auto; padding: 0 1.25rem; line-height: 1.6; }
+    h1 { margin-bottom: 0.25rem; }
+    p.lead { margin-top: 0; }
+    pre { padding: 1rem; overflow-x: auto; border: 1px solid #8884; border-radius: 6px; }
+    a { color: inherit; }
+    code { font: inherit; }
+  </style>
+</head>
+<body>
+  <h1>Common Harness</h1>
+  <p class="lead">A coding-agent harness in Common Lisp (SBCL). NASCENSE-2 series.</p>
+
+  <h2>Install</h2>
+  <p>POSIX (Linux / macOS):</p>
+  <pre><code>curl -fsSL https://arkimium.github.io/common-harness/install | sh</code></pre>
+  <p>Windows PowerShell:</p>
+  <pre><code>irm https://arkimium.github.io/common-harness/install.ps1 | iex</code></pre>
+  <p>Install a pre-release explicitly:</p>
+  <pre><code>curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.3-rc1</code></pre>
+  <pre><code>&amp; ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.3-rc1</code></pre>
+  <p>The installer selects the matching release asset, verifies <code>SHA256SUMS</code>,
+  installs <code>cm</code>, and copies <code>settings.json</code> and <code>skills/</code>
+  only when those files do not already exist.</p>
+
+  <h2>Links</h2>
+  <ul>
+    <li><a href="https://github.com/arkimium/common-harness">Source and documentation</a></li>
+    <li><a href="https://github.com/arkimium/common-harness/releases">Releases</a></li>
+    <li><a href="install">Install script (POSIX)</a></li>
+    <li><a href="install.ps1">Install script (PowerShell)</a></li>
+  </ul>
+</body>
+</html>

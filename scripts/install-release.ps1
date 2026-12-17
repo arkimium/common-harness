@@ -26,7 +26,7 @@ Common Harness release asset from GitHub, verify its SHA-256 checksum when
 SHA256SUMS is published, and install it for the current user.
 
 Options:
-  -Version VER      Release version (default: latest GitHub release; "latest" allowed)
+  -Version VER      Release version (default: latest GitHub release; "latest" allowed; pre-releases need the exact version)
   -Prefix DIR       Install prefix; binary goes to DIR\bin (default: LOCALAPPDATA\Programs\common-harness)
   -ConfigDir DIR    Config directory (default: APPDATA\common-harness)
   -OS OS            Override detected OS (windows, linux, macos, ...)
@@ -43,8 +43,8 @@ Environment:
   COMMON_HARNESS_PREFIX, PREFIX.
 
 Examples:
-  irm https://raw.githubusercontent.com/$Repo/main/scripts/install-release.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$Repo/main/scripts/install-release.ps1))) -Version 0.0.3
+  irm https://arkimium.github.io/common-harness/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.3-rc1
 "@
     exit 0
 }
@@ -292,20 +292,29 @@ try {
     if (-not $NoConfig) {
         New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
         $settingsPath = Join-Path $ConfigDir "settings.json"
-        $examplePath = Join-Path $pkgDir "settings.example.json"
-        if (-not (Test-Path -LiteralPath $settingsPath) -and (Test-Path -LiteralPath $examplePath)) {
-            Copy-Item -Force $examplePath $settingsPath
-            Write-Host "Created config:       $settingsPath"
+        if (-not (Test-Path -LiteralPath $settingsPath)) {
+            $settingsSource = Join-Path $pkgDir "settings.json"
+            if (-not (Test-Path -LiteralPath $settingsSource)) {
+                $settingsSource = Join-Path $pkgDir "settings.example.json"
+            }
+            if (Test-Path -LiteralPath $settingsSource) {
+                Copy-Item -Force $settingsSource $settingsPath
+                Write-Host "Created config:       $settingsPath"
+            }
         } elseif (Test-Path -LiteralPath $settingsPath) {
             Write-Host "Kept existing config: $settingsPath"
         }
-        $skillSource = Join-Path $pkgDir "skills/code-review/SKILL.md"
-        $skillDir = Join-Path $ConfigDir "skills/code-review"
-        $skillTarget = Join-Path $skillDir "SKILL.md"
-        if ((Test-Path -LiteralPath $skillSource) -and -not (Test-Path -LiteralPath $skillTarget)) {
-            New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
-            Copy-Item -Force $skillSource $skillTarget
-            Write-Host "Installed skill:      $skillDir"
+        $skillsSource = Join-Path $pkgDir "skills"
+        if (Test-Path -LiteralPath $skillsSource) {
+            $skillsDir = Join-Path $ConfigDir "skills"
+            New-Item -ItemType Directory -Force -Path $skillsDir | Out-Null
+            foreach ($skill in (Get-ChildItem -Directory -LiteralPath $skillsSource)) {
+                $skillTarget = Join-Path $skillsDir $skill.Name
+                if (-not (Test-Path -LiteralPath $skillTarget)) {
+                    Copy-Item -Recurse -Force $skill.FullName $skillTarget
+                    Write-Host "Installed skill:      $skillTarget"
+                }
+            }
         }
     }
 

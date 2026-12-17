@@ -32,28 +32,52 @@
         (string-right-trim "/" override)
         +github-api-base+)))
 
-(defun version-components (version)
+(defun version-detail (version)
+  "Split VERSION into numeric core components and a lowercase suffix."
   (let* ((clean (string-left-trim "vV" (trim-string (or version ""))))
-         (core (first (split-string clean #\-)))
-         (parts (split-string core #\.)))
-    (mapcar (lambda (part)
-              (or (ignore-errors (parse-integer part)) 0))
-            parts)))
+         (dash (position #\- clean))
+         (core (if dash (subseq clean 0 dash) clean))
+         (suffix (if dash (string-downcase (subseq clean (1+ dash))) ""))
+         (parts (mapcar (lambda (part)
+                          (or (ignore-errors (parse-integer part)) 0))
+                        (split-string core #\.))))
+    (list parts suffix)))
 
-(defun version-patch-number (version)
-  "Return the number in a -patchN suffix, or 0 when there is no patch suffix."
-  (let* ((clean (string-left-trim "vV" (trim-string (or version ""))))
-         (dash (position #\- clean)))
-    (if (null dash)
-        0
-        (let ((suffix (string-downcase (subseq clean (1+ dash)))))
-          (if (string-prefix-p "patch" suffix)
-              (or (ignore-errors (parse-integer (subseq suffix 5))) 0)
-              0)))))
+(defun version-components (version)
+  (first (version-detail version)))
+
+(defun version-suffix-rank-and-number (suffix)
+  "Return a rank and number for a version suffix.
+Prerelease suffixes sort below the final release; patch releases sort above
+it so legacy 0.0.2-patchN releases remain newer than 0.0.2."
+  (let* ((name (string-downcase (trim-string (or suffix ""))))
+         (end (loop for index below (length name)
+                    for character = (char name index)
+                    while (alpha-char-p character)
+                    finally (return index)))
+         (prefix (subseq name 0 end))
+         (digits (remove-if-not #'digit-char-p (subseq name end)))
+         (number (or (ignore-errors (parse-integer digits)) 0)))
+    (cond
+      ((string= prefix "") (values 5 0))
+      ((member prefix '("dev" "snapshot" "nightly") :test #'string=)
+       (values 0 number))
+      ((member prefix '("alpha" "a") :test #'string=)
+       (values 1 number))
+      ((member prefix '("beta" "b") :test #'string=)
+       (values 2 number))
+      ((member prefix '("pre" "preview") :test #'string=)
+       (values 3 number))
+      ((member prefix '("rc" "candidate") :test #'string=)
+       (values 4 number))
+      ((string= prefix "patch") (values 6 number))
+      (t (values 4 0)))))
 
 (defun compare-versions (left right)
-  (let* ((left-parts (version-components left))
-         (right-parts (version-components right))
+  (let* ((left-detail (version-detail left))
+         (right-detail (version-detail right))
+         (left-parts (first left-detail))
+         (right-parts (first right-detail))
          (count (max (length left-parts) (length right-parts))))
     (loop for index below count
           for a = (or (nth index left-parts) 0)
@@ -61,12 +85,16 @@
           do (cond
                ((< a b) (return-from compare-versions -1))
                ((> a b) (return-from compare-versions 1))))
-    (let ((left-patch (version-patch-number left))
-          (right-patch (version-patch-number right)))
-      (cond
-        ((< left-patch right-patch) -1)
-        ((> left-patch right-patch) 1)
-        (t 0)))))
+    (multiple-value-bind (left-rank left-number)
+        (version-suffix-rank-and-number (second left-detail))
+      (multiple-value-bind (right-rank right-number)
+          (version-suffix-rank-and-number (second right-detail))
+        (cond
+          ((< left-rank right-rank) -1)
+          ((> left-rank right-rank) 1)
+          ((< left-number right-number) -1)
+          ((> left-number right-number) 1)
+          (t 0))))))
 
 (defun release-version-from-tag (tag)
   (string-left-trim "vV" (trim-string (or tag ""))))

@@ -13,7 +13,7 @@ if ($Help) {
 Usage: scripts/build.ps1 [options]
 
 Configure, compile, build a native executable for the host OS/architecture,
-and package it with settings/example skill assets.
+and package it with settings.json and skills/.
 
 Options:
   -Clean         Remove dist/ and build/ before building
@@ -61,15 +61,13 @@ if (-not $NoPackage) {
     $releaseDir = Join-Path $dist "release"
     $pkgDir = Join-Path $releaseDir $pkgName
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $pkgDir
-    New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir "skills/code-review") | Out-Null
+    New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
     Copy-Item -Force $binary (Join-Path $pkgDir $binName)
-    Copy-Item -Force (Join-Path $Root "settings.example.json") (Join-Path $pkgDir "settings.example.json")
-    Copy-Item -Force (Join-Path $Root "README.md") (Join-Path $pkgDir "README.md")
-    Copy-Item -Force (Join-Path $Root "skills/code-review/SKILL.md") (Join-Path $pkgDir "skills/code-review/SKILL.md")
-    Copy-Item -Force (Join-Path $PSScriptRoot "install.ps1") (Join-Path $pkgDir "install.ps1")
+    Copy-Item -Force (Join-Path $Root "settings.example.json") (Join-Path $pkgDir "settings.json")
+    Copy-Item -Recurse -Force (Join-Path $Root "skills") (Join-Path $pkgDir "skills")
     $archive = Join-Path $releaseDir "$pkgName.zip"
     Remove-Item -Force -ErrorAction SilentlyContinue $archive
-    Compress-Archive -Path $pkgDir -DestinationPath $archive -Force
+    Compress-Archive -Path (Join-Path $pkgDir "*") -DestinationPath $archive -Force
     Write-Host "Package dir: $pkgDir"
     Write-Host "Archive:     $archive"
 }

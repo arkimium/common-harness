@@ -63,7 +63,7 @@ sbcl_runtime_arch() {
   _sbcl_path=$1
   [ -n "$_sbcl_path" ] && [ -x "$_sbcl_path" ] || return 0
   _arch=$("$_sbcl_path" --noinform --non-interactive --eval \
-    "(progn (write (cond ((member :arm64 *features*) 'arm64) ((member :aarch64 *features*) 'arm64) ((member :x86-64 *features*) 'x86-64) ((member :x86 *features*) 'x86) ((member :arm *features*) 'arm) ((member :ppc64 *features*) 'ppc64) ((member :riscv64 *features*) 'riscv64) (t 'unknown))) (terpri))" \
+    "(progn (write (cond ((member :arm64 *features*) 'arm64) ((member :aarch64 *features*) 'arm64) ((member :x86-64 *features*) 'x86-64) ((member :x86 *features*) 'x86) ((member :arm *features*) 'arm) ((member :ppc64 *features*) (if (member :little-endian *features*) 'ppc64le 'ppc64)) ((member :ppc *features*) 'ppc) ((member :riscv64 *features*) 'riscv64) ((member :riscv *features*) 'riscv64) ((member :s390x *features*) 's390x) ((member :loongarch64 *features*) 'loongarch64) ((member :loongarch *features*) 'loongarch64) (t 'unknown))) (terpri))" \
     2>/dev/null | tail -n 1 | tr '[:upper:]' '[:lower:]' | tr -d '\r')
   normalize_arch "$_arch"
 }

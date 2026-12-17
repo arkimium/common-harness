@@ -11,7 +11,7 @@ usage() {
 Usage: $0 [options]
 
 Build a standalone Common Harness executable for the host OS/architecture and
-package it with settings/example skill assets.
+package it with settings.json and skills/.
 
 Options:
   --clean        Remove dist/ and build/ before building
@@ -80,18 +80,17 @@ if [ "$PACKAGE" -eq 1 ]; then
   PKG_NAME="common-harness-${COMMON_HARNESS_VERSION}-${COMMON_HARNESS_PLATFORM}"
   RELEASE_DIR="$ROOT_DIR/dist/release"
   PKG_DIR="$RELEASE_DIR/$PKG_NAME"
+  BIN_NAME=$(basename "$BINARY")
   rm -rf "$PKG_DIR"
-  mkdir -p "$PKG_DIR/skills/code-review"
-  cp "$BINARY" "$PKG_DIR/$(basename "$BINARY")"
-  chmod 755 "$PKG_DIR/$(basename "$BINARY")"
-  cp "$ROOT_DIR/settings.example.json" "$ROOT_DIR/README.md" "$PKG_DIR/"
-  cp "$ROOT_DIR/skills/code-review/SKILL.md" "$PKG_DIR/skills/code-review/"
-  cp "$SCRIPT_DIR/install.sh" "$PKG_DIR/install.sh"
-  chmod 755 "$PKG_DIR/install.sh"
+  mkdir -p "$PKG_DIR"
+  cp "$BINARY" "$PKG_DIR/$BIN_NAME"
+  chmod 755 "$PKG_DIR/$BIN_NAME"
+  cp "$ROOT_DIR/settings.example.json" "$PKG_DIR/settings.json"
+  cp -R "$ROOT_DIR/skills" "$PKG_DIR/skills"
   if command -v tar >/dev/null 2>&1; then
     ARCHIVE="$RELEASE_DIR/$PKG_NAME.tar.gz"
     rm -f "$ARCHIVE"
-    tar -czf "$ARCHIVE" -C "$RELEASE_DIR" "$PKG_NAME"
+    tar -czf "$ARCHIVE" -C "$PKG_DIR" "$BIN_NAME" settings.json skills
     log "Package dir: $PKG_DIR"
     log "Archive:     $ARCHIVE"
   else

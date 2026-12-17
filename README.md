@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.3 - NASCENSE-2** is a coding-agent harness written in
+**Common Harness v0.0.3-rc1 - NASCENSE-2** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -36,41 +36,47 @@ SBCL, ASDF/UIOP, and optional system tools.
 
 Pre-built binaries are published on the
 [GitHub Releases page](https://github.com/arkimium/common-harness/releases).
-Each release includes native archives named
-`common-harness-<version>-<os>-<arch>.tar.gz` (POSIX) or `.zip` (Windows),
-plus `SHA256SUMS`.
+Each release archive contains only the pre-built executable (`cm` or
+`cm.exe`), the bundled `skills/` directory, and a default `settings.json`.
+Assets are named `common-harness-<version>-<os>-<arch>.tar.gz` (POSIX) or
+`.zip` (Windows), with `SHA256SUMS` published alongside them.
 
 | Platform | Pre-built asset | Installer |
 | --- | --- | --- |
-| Linux x86_64 / arm64 | `linux-x86_64`, `linux-arm64` `.tar.gz` | `scripts/install-release.sh` |
-| macOS x86_64 (Intel) / arm64 (Apple Silicon) | `macos-x86_64`, `macos-arm64` `.tar.gz` | `scripts/install-release.sh` |
-| Windows x86_64 / arm64 | `windows-x86_64`, `windows-arm64` `.zip` | `scripts/install-release.ps1` |
+| Linux x86_64 / arm64 / x86 / arm | `linux-x86_64`, `linux-arm64`, `linux-x86`, `linux-arm` `.tar.gz` | `install` |
+| Linux ppc64le / riscv64 / s390x / loongarch64 | `linux-ppc64le`, `linux-riscv64`, `linux-s390x`, `linux-loongarch64` `.tar.gz` | `install` |
+| macOS x86_64 (Intel) / arm64 (Apple Silicon) | `macos-x86_64`, `macos-arm64` `.tar.gz` | `install` |
+| Windows x86_64 / arm64 | `windows-x86_64`, `windows-arm64` `.zip` | `install.ps1` |
 | Other SBCL targets (BSD, etc.) | build from source | `scripts/build.sh` / `scripts/build.ps1` |
 
 POSIX (Linux/macOS; `curl`, `tar`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/arkimium/common-harness/main/scripts/install-release.sh | sh
+curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
-# Pin a version or customize the install:
-curl -fsSL https://raw.githubusercontent.com/arkimium/common-harness/main/scripts/install-release.sh \
-  | sh -s -- --version 0.0.3 --prefix "$HOME/.local"
+# Pin a version (required for pre-releases) or customize the install:
+curl -fsSL https://arkimium.github.io/common-harness/install \
+  | sh -s -- --version 0.0.3-rc1 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/arkimium/common-harness/main/scripts/install-release.ps1 | iex
+irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
-# Pin a version or customize the install:
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/arkimium/common-harness/main/scripts/install-release.ps1))) `
-  -Version 0.0.3 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+# Pin a version (required for pre-releases) or customize the install:
+& ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
+  -Version 0.0.3-rc1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
-Both release installers detect the host OS/CPU architecture, resolve the latest
+The install scripts served from GitHub Pages are generated from
+`scripts/install-release.sh` and `scripts/install-release.ps1`. Both release
+installers detect the host OS/CPU architecture, resolve the latest stable
 GitHub release when `--version`/`-Version` is omitted, download the matching
-asset, verify `SHA256SUMS` when available, install `cm`/`cm.exe`, and create
-settings/example skill files only when they do not already exist. Use
+asset, verify `SHA256SUMS` when available, install `cm`/`cm.exe`, and copy the
+packaged `settings.json` and `skills/` only when those files do not already
+exist. Pre-releases are not returned by GitHub's "latest" endpoint, so pass
+their exact version (for example `0.0.3-rc1`). Use
 `--dry-run`/`-DryRun` to inspect the detected platform and URL without
 downloading. Supported overrides include prefix, config directory, OS/arch,
 release API URL, and download base URL (environment variables are documented
@@ -105,7 +111,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.3 - NASCENSE-2
+./dist/cm --version           # Common Harness v0.0.3-rc1 - NASCENSE-2
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -125,19 +131,21 @@ Windows PowerShell:
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/install-release.sh` / `.ps1` | Download and install a published pre-built release for the detected OS/arch |
+| `scripts/install-release.sh` / `.ps1` | Download and install a published pre-built release for the detected OS/arch; published as `/install` and `/install.ps1` on GitHub Pages |
 | `scripts/config.sh` / `.ps1` | Detect platform, verify/auto-install dependencies, write `build/platform.env` |
 | `scripts/compile.sh` / `.ps1` | Compile all Lisp sources through ASDF |
-| `scripts/build.sh` / `.ps1` | Build a native executable and package `dist/release/` archive |
+| `scripts/build.sh` / `.ps1` | Build a native executable and package `dist/release/` archive (binary, `skills/`, `settings.json` only) |
 | `scripts/install.sh` / `.ps1` | Install from a local build/package directory and create initial config |
 | `scripts/install-deps.sh` / `.ps1` | Install missing SBCL/curl via the host package manager |
 
 `Makefile` targets: `run`, `configure`, `compile`, `build`, `release`,
 `install`, `unit`, `integration`, `test`, `clean`, `help`. Useful variables:
 `OS=linux|macos|windows|freebsd|...`,
-`ARCH=x86_64|arm64|arm|...`, `SBCL=PATH`, `PREFIX=DIR`, `CONFIG_DIR=DIR`,
-`CLEAN=1`, `NO_PACKAGE=1`. SBCL builds native executables only; run builds on
-the target OS/architecture (or in the CI release matrix).
+`ARCH=x86_64|arm64|x86|arm|ppc64le|riscv64|s390x|loongarch64|...`,
+`SBCL=PATH`, `PREFIX=DIR`, `CONFIG_DIR=DIR`, `CLEAN=1`, `NO_PACKAGE=1`. SBCL
+builds native executables only; run builds on the target OS/architecture (or
+in the CI release matrix, which runs Linux secondary architectures inside
+QEMU Docker containers).
 
 ## First run
 
@@ -406,15 +414,21 @@ sensitive source and tool output.
 
 | OS | Architectures | Pre-built release | Source build | TUI / shell notes |
 | --- | --- | --- | --- | --- |
-| Linux | `x86_64`, `arm64` | Yes (GitHub Actions) | Yes | POSIX raw `sb-posix` TUI, `/bin/sh` tool |
+| Linux | `x86_64`, `arm64`, `x86`, `arm` (armv7), `ppc64le`, `riscv64`, `s390x`, `loongarch64` | Yes (GitHub Actions) | Yes | POSIX raw `sb-posix` TUI, `/bin/sh` tool |
 | macOS | `x86_64` (Intel), `arm64` (Apple Silicon) | Yes (GitHub Actions) | Yes | POSIX raw TUI, `/bin/sh` tool |
 | Windows | `x86_64`, `arm64` | Yes (GitHub Actions) | Yes | Win32 console raw-input TUI, PowerShell/cmd tool transport |
 | FreeBSD/OpenBSD/NetBSD/DragonFly/Solaris | SBCL-supported | Not published | Yes (native SBCL) | POSIX scripts; ANSI TUI |
 
 - SBCL native executables cannot be cross-compiled; run builds on the target
-  platform. The `Release` GitHub Actions workflow builds the six pre-built
-  assets on `v*` tag pushes; `scripts/install-release.sh`/`.ps1` select the
-  matching asset and fall back after checksum verification.
+  platform. The `Release` GitHub Actions workflow builds twelve pre-built
+  assets on `v*` tag pushes: native runners for Linux/macOS/Windows x86_64 and
+  arm64, plus QEMU-emulated Debian containers for Linux x86, arm, ppc64le,
+  riscv64, s390x, and loongarch64 (using `ghcr.io/loong64/debian:forky` for
+  loong64 with SBCL installed from the distribution). Each archive is validated
+  to contain only the binary, `skills/`, and `settings.json` before publishing;
+  `scripts/install-release.sh`/`.ps1` select the matching asset and verify
+  checksums. Pre-release tags such as `v0.0.3-rc1` are published as GitHub
+  pre-releases with `--latest=false`.
 - Windows console support uses Win32 APIs for raw key input, UTF-16 output,
   terminal sizing/resize, and VT processing, so live completion and popups
   work there too. Optional `rg` is recommended; otherwise Windows `grep` uses
