@@ -80,6 +80,53 @@ if [ "$FORCE" -eq 1 ] || [ -z "$(resolve_command curl)" ]; then
   NEED_CURL=1
 fi
 
+install_sbcl_darwin_x86_64() {
+  case "$(uname -s 2>/dev/null || true):$(uname -m 2>/dev/null || true)" in
+    Darwin:x86_64|Darwin:amd64) ;;
+    *) return 1 ;;
+  esac
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v tar >/dev/null 2>&1 || return 1
+  _sbcl_url="${COMMON_HARNESS_SBCL_DARWIN_X86_64_URL:-https://prdownloads.sourceforge.net/sbcl/sbcl-2.2.9-x86-64-darwin-binary.tar.bz2}"
+  _install_root="${HOME:-/usr/local}/.local"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "+ curl --fail --location --output <sbcl.tar.bz2> $_sbcl_url"
+    log "+ tar -xjf <sbcl.tar.bz2>"
+    log "+ INSTALL_ROOT=$_install_root sh install.sh"
+    return 0
+  fi
+  _sbcl_dir=$(mktemp -d "${TMPDIR:-/tmp}/common-harness-sbcl.XXXXXX") || return 1
+  log "+ download $_sbcl_url"
+  if ! curl --fail --location --retry 2 --connect-timeout 20 --max-time 300 \
+      --silent --show-error --output "$_sbcl_dir/sbcl.tar.bz2" "$_sbcl_url"; then
+    rm -rf "$_sbcl_dir"
+    return 1
+  fi
+  if ! tar -xjf "$_sbcl_dir/sbcl.tar.bz2" -C "$_sbcl_dir"; then
+    rm -rf "$_sbcl_dir"
+    return 1
+  fi
+  _installer=$(find "$_sbcl_dir" -type f -name install.sh 2>/dev/null | head -n 1)
+  if [ -z "$_installer" ]; then
+    rm -rf "$_sbcl_dir"
+    return 1
+  fi
+  log "+ INSTALL_ROOT=$_install_root sh install.sh"
+  if ! (cd "$(dirname "$_installer")" && INSTALL_ROOT="$_install_root" sh ./install.sh); then
+    rm -rf "$_sbcl_dir"
+    return 1
+  fi
+  rm -rf "$_sbcl_dir"
+  return 0
+}
+
+if [ "$NEED_SBCL" -eq 1 ] && install_sbcl_darwin_x86_64; then
+  refresh_path
+  if [ -n "$(resolve_command "$SBCL_OPTION")" ]; then
+    NEED_SBCL=0
+  fi
+fi
+
 if [ "$NEED_SBCL" -eq 0 ] && [ "$NEED_CURL" -eq 0 ]; then
   exit 0
 fi
