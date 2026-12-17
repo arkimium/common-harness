@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to rebuild/publish (for example v0.0.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            family: posix
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            family: posix
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            family: posix
+          - platform: macos-arm64
+            runner: macos-latest
+            family: posix
+          - platform: windows-x86_64
+            runner: windows-latest
+            family: windows
+          - platform: windows-arm64
+            runner: windows-11-arm
+            family: windows
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Build native executable (POSIX)
+        if: matrix.family == 'posix'
+        shell: bash
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/build.sh --clean
+          binary=$(find dist/release -maxdepth 2 -type f -name cm | head -n 1)
+          test -n "$binary"
+          "$binary" --version
+
+      - name: Build native executable (Windows)
+        if: matrix.family == 'windows'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/build.ps1 -Clean
+          $binary = Get-ChildItem dist/release -Recurse -File -Filter cm.exe | Select-Object -First 1
+          if (-not $binary) { throw "cm.exe was not built" }
+          & $binary.FullName --version
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/release/*.tar.gz
+            dist/release/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Prepare release metadata
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          fi
+          title=$(sed -n 's/^(defparameter +release-name+ "\([^"]*\)".*/\1/p' src/settings.lisp | head -n 1)
+          if [ -z "$title" ]; then
+            title="Common Harness $tag"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
+
+          cd artifacts
+          ls -la
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+
+          {
+            printf '%s\n\n' "$title"
+            printf 'Pre-built Common Harness binaries for Linux, macOS, and Windows.\n\n'
+            printf '### Install\n\n'
+            printf 'POSIX (Linux/macOS):\n\n'
+            printf '```sh\n'
+            printf 'curl -fsSL https://raw.githubusercontent.com/arkimium/common-harness/%s/scripts/install-release.sh | sh\n' "$tag"
+            printf '```\n\n'
+            printf 'Windows PowerShell:\n\n'
+            printf '```powershell\n'
+            printf 'irm https://raw.githubusercontent.com/arkimium/common-harness/%s/scripts/install-release.ps1 | iex\n' "$tag"
+            printf '```\n\n'
+            printf 'Installers detect the host OS/architecture, download the matching archive, verify `SHA256SUMS`, and install `cm`.\n'
+          } > "$GITHUB_WORKSPACE/release-notes.md"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber artifacts/*
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" --notes-file release-notes.md \
+              --target "$GITHUB_SHA" artifacts/*
+          fi
