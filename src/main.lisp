@@ -765,7 +765,7 @@
                                (apply-setting-value runtime key (format nil "~A" value))))))
       (list
        (spec "theme" "Theme" :choice "TUI text color theme."
-             :options '("nascence" "ocean" "forest" "amber" "mono" "light"))
+             :options *theme-names*)
        (spec "provider" "Provider" :choice "Active model provider."
              :options (settings-provider-names settings))
        (spec "model" "Model" :string "Active model id.")
@@ -1360,12 +1360,14 @@
                        (complete-login-selections runtime provider))
                       (t
                        (when (string-empty-p key)
-                         (let ((line (ui-read-line
-                                      ui
-                                      :prompt (format nil "API key for ~A (~A): "
-                                                      (provider-label provider)
-                                                      (provider-name provider)))))
-                           (when (eq line :eof)
+                         (let* ((prompt (format nil "API key for ~A (~A)"
+                                                 (provider-label provider)
+                                                 (provider-name provider)))
+                                (line
+                                  (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+                                      (ui-prompt-text ui "Login" prompt)
+                                      (ui-read-line ui :prompt (concat prompt ": ")))))
+                           (when (or (null line) (eq line :eof))
                              (error 'common-harness-error :message "Login cancelled."))
                            (setf key (trim-string (or line "")))))
                        (login-provider-and-choose-model runtime provider key))))))))
@@ -1709,7 +1711,14 @@
                                   (when (ui-fullscreen-p ui)
                                     (setf (ui-scroll-offset ui) 0))
                                   (if (ui-fullscreen-p ui)
-                                      (ui-user-message ui trimmed)
+                                      (progn
+                                        (ui-clear-feedback ui)
+                                        (if (or (char= (char trimmed 0) #\!)
+                                                (and (> (length trimmed) 1)
+                                                     (char= (char trimmed 0) #\/)
+                                                     (not (string-prefix-p "//" trimmed))))
+                                            (ui-command-echo ui trimmed)
+                                            (ui-user-message ui trimmed)))
                                       (unless (interactive-stream-p *standard-input*)
                                         (ui-write ui "~A~%" (strip-ansi trimmed)))))
                                 (cond

@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.3-rc1 - NASCENSE-2"
+RELEASE_NAME = "Common Harness v0.0.3-rc2 - NASCENSE-2"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -879,6 +879,122 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
             pass
 
 
+def login_dialog_pty_test(server: MockServer, root: Path) -> None:
+    print("\n-- Login Tab completion and dialog flow --")
+    if os.name != "posix":
+        print("ok   login dialog PTY test skipped on non-POSIX host")
+        return
+    settings_path = root / "login-dialog-settings.json"
+    document = settings_document(server.port, root / "skills")
+    credentials_path = root / "login-dialog-credentials.json"
+    document["credentials_path"] = str(credentials_path)
+    document["sessions_dir"] = str(root / "login-dialog-sessions")
+    write_settings(settings_path, document)
+    work = root / "login-dialog-work"
+    work.mkdir()
+    server.clear()
+    with PtySession(settings_path, "openai", work, rows=30, cols=100) as session:
+        started = session.read_until(lambda data: b"openai/mock-openai" in data)
+        check(started, "login dialog test starts", session.text()[-500:])
+        session.send(b"/login")
+        subcommands = session.read_until(
+            lambda data: "openai — provider".encode("utf-8") in data,
+            timeout=5.0,
+        )
+        check(subcommands, "/login shows provider subcommands",
+              session.text()[-800:])
+        session.send(b"\t")
+        selected = session.read_until(
+            lambda data: b"/login openai" in data,
+            timeout=5.0,
+        )
+        check(selected, "Tab selects a /login subcommand", session.text()[-800:])
+        session.send(b"\n")
+        key_dialog = session.read_until(
+            lambda data: b"API key for OpenAI (openai)" in data
+            and b"Enter confirm" in data,
+            timeout=8.0,
+        )
+        check(key_dialog, "/login opens API key dialog", session.text()[-1200:])
+        session.send(b"sk-dialog-key\n")
+        choices = session.read_until(
+            lambda data: b"Select model index" in data,
+            timeout=8.0,
+        )
+        check(choices, "API key dialog continues to model selection",
+              session.text()[-1200:])
+        session.send(b"2\n")
+        thinking = session.read_until(
+            lambda data: b"Select thinking level" in data,
+            timeout=5.0,
+        )
+        check(thinking, "login dialog asks for thinking level",
+              session.text()[-800:])
+        session.send(b"3\n")
+        speed = session.read_until(
+            lambda data: b"Select compute speed" in data,
+            timeout=5.0,
+        )
+        check(speed, "login dialog asks for compute speed",
+              session.text()[-800:])
+        session.send(b"2\n")
+        completed = session.read_until(
+            lambda data: b"MODEL READY." in data
+            and "openai/mock-alt • max • fast".encode("utf-8") in data,
+            timeout=8.0,
+        )
+        check(completed, "login dialogs complete and update status",
+              session.text()[-1200:])
+        saved = json.loads(settings_path.read_text(encoding="utf-8"))
+        check(saved.get("model") == "mock-alt",
+              "dialog login persisted model", json.dumps(saved))
+        check(saved.get("agent", {}).get("thinking") == "max",
+              "dialog login persisted thinking", json.dumps(saved))
+        check(saved.get("fast_mode") is True,
+              "dialog login persisted speed", json.dumps(saved))
+        if credentials_path.exists():
+            stored = json.loads(credentials_path.read_text(encoding="utf-8"))
+            check(stored.get("providers", {}).get("openai", {}).get("api_key")
+                  == "sk-dialog-key",
+                  "dialog login stored API key", json.dumps(stored))
+        session.read_until(lambda data: False, timeout=0.3)
+        server.clear()
+        before_turn = len(session.output)
+        session.send(b"write the file\n")
+        answered = session.read_until(
+            lambda data: b"FILE_OK" in bytes(data[before_turn:]),
+            timeout=20.0,
+        )
+        check(answered, "turn after login completes", session.text()[-800:])
+        requests = server.requests
+        if requests:
+            first_request = requests[0]["body"]
+            user_messages = [
+                message for message in first_request.get("messages", [])
+                if message.get("role") == "user"
+            ]
+            serialized = json.dumps(first_request.get("messages", []))
+            check(
+                len(user_messages) == 1
+                and user_messages[0].get("content") == "write the file",
+                "login notices and commands stay out of model context",
+                serialized[:1200],
+            )
+            check(
+                "Logged in to" not in serialized
+                and "Fetching Model Index" not in serialized
+                and "MODEL READY" not in serialized,
+                "non-model login notifications excluded from context",
+                serialized[:1200],
+            )
+        session.send(b"/wq\n")
+        exited, status = session.wait_exit()
+        check(exited, "login dialog PTY session exits")
+        if exited and status is not None:
+            check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
+                  "login dialog PTY session exits zero")
+
+
 def capability_tools_test(server: MockServer, root: Path) -> None:
     print("\n-- Model capabilities: search, fetch, parsing, OCR, ASR, TTS --")
     settings_path = root / "capability-settings.json"
@@ -1685,8 +1801,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.3-rc1",
-        "name": "Common Harness v0.0.3-rc1 - NASCENSE-2",
+        "tag_name": "v0.0.3-rc2",
+        "name": "Common Harness v0.0.3-rc2 - NASCENSE-2",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1731,6 +1847,7 @@ def main() -> int:
             settings_commands_test(server, root)
             safe_shell_permission_test(server, root)
             settings_modal_pty_test(server, root)
+            login_dialog_pty_test(server, root)
             interactive_features_pty_test(server, root)
             interrupt_retry_pty_test(server, root)
             permission_popup_pty_test(server, root)

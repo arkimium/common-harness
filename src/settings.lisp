@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.3-rc1")
-(defparameter +release-name+ "Common Harness v0.0.3-rc1 - NASCENSE-2")
-(defparameter *user-agent* "common-harness/0.0.3-rc1")
+(defparameter +version+ "0.0.3-rc2")
+(defparameter +release-name+ "Common Harness v0.0.3-rc2 - NASCENSE-2")
+(defparameter *user-agent* "common-harness/0.0.3-rc2")
 
 ;;;; Provider catalog
 
@@ -866,17 +866,23 @@
               :message "\"permissions\" must be a string or object.")))))
 
 (defun normalize-theme (value)
-  (let ((normalized (string-downcase (trim-string (or value "")))))
+  (let* ((raw (string-downcase (trim-string (or value ""))))
+         (normalized (substitute #\- #\_ (substitute #\- #\Space raw)))
+         (aliases '(("default" . "nascence")
+                    ("github-dark" . "github")
+                    ("nightowl" . "night-owl")
+                    ("tokyonight" . "tokyo-night")
+                    ("foundation" . "the-foundation")
+                    ("rhodes" . "rhodes-island")))
+         (theme (or (cdr (assoc normalized aliases :test #'string=))
+                    normalized)))
     (cond
-      ((string= normalized "default") "nascence")
-      ((member normalized
-               '("nascence" "ocean" "forest" "amber" "mono" "light")
-               :test #'string=)
-       normalized)
+      ((member theme *theme-names* :test #'string=)
+       theme)
       (t
        (error 'settings-error
-              :message (format nil "Theme must be nascence, ocean, forest, amber, mono, or light (got ~S)."
-                               value))))))
+              :message (format nil "Theme must be one of: ~{~A~^, ~} (got ~S)."
+                               *theme-names* value))))))
 
 (defun normalize-transport (value)
   (let ((normalized (string-downcase (trim-string (or value "")))))

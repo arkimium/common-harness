@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to rebuild/publish (for example v0.0.3-rc1)"
+        description: "Release tag to rebuild/publish (for example v0.0.3-rc2)"
         required: true
         type: string
 

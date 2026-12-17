@@ -397,6 +397,27 @@ SECRET_SKILL_TOKEN
         "login completion lists providers")
     (ok (find "/login kimi-cn" items :key #'completion-item-value :test #'string=)
         "login completion includes kimi-cn"))
+  (let ((items (completion-items-for-input "/settings set theme ")))
+    (ok (find "/settings set theme tokyo-night" items
+              :key #'completion-item-value :test #'string=)
+        "theme completion includes tokyo-night")
+    (ok (find "/settings set theme rhodes-island" items
+              :key #'completion-item-value :test #'string=)
+        "theme completion includes rhodes-island"))
+  (dolist (alias '(("Tokyo Night" . "tokyo-night")
+                   ("The Foundation" . "the-foundation")
+                   ("Night Owl" . "night-owl")
+                   ("Rhodes Island" . "rhodes-island")
+                   ("Endfield" . "endfield")
+                   ("Dracula" . "dracula")
+                   ("GitHub" . "github")
+                   ("gruvbox" . "gruvbox")
+                   ("Iceberg" . "iceberg")
+                   ("Moonfly" . "moonfly")
+                   ("Nightly" . "nightly")
+                   ("Afterglow" . "afterglow")))
+    (check-equal (cdr alias) (normalize-theme (car alias))
+                 (format nil "theme alias ~A" (car alias))))
   (let ((items (completion-items-for-input "/logout")))
     (ok (find "/logout deepseek" items :key #'completion-item-value :test #'string=)
         "logout completion lists providers"))
@@ -782,7 +803,39 @@ SECRET_SKILL_TOKEN
       (login-settings-provider settings "custom" "stored-key")
       (check-equal "stored-key" (provider-api-key provider)
                    "login supplies key for custom provider")
-      (logout-settings-provider settings "custom"))))
+      (logout-settings-provider settings "custom")))
+  (let* ((path (merge-pathnames "dialog-login-settings.json" root))
+         (raw (jobj "provider" "lab"
+                    "providers"
+                    (jobj "lab"
+                          (jobj "api" "openai"
+                                "base_url" "http://127.0.0.1:1/v1"
+                                "model" "lab-model")))))
+    (write-json-file path raw)
+    (let* ((settings (load-settings :settings-path path))
+           (ui (make-ui settings :stream (make-string-output-stream)))
+           (runtime (make-runtime :settings settings :ui ui
+                                  :cli (make-cli :skills-dirs '())
+                                  :system "" :messages nil)))
+      (setf (ui-fullscreen-p ui) t
+            (ui-raw-mode-p ui) t
+            (ui-width ui) 90
+            (ui-height ui) 28)
+      (clear-pending-input)
+      (dolist (character (coerce (format nil "sk-dialog-key~%3~%2~%") 'list))
+        (queue-input-char character))
+      (unwind-protect
+           (progn
+             (handle-command runtime "/login lab")
+             (check-equal "sk-dialog-key"
+                          (provider-api-key
+                           (lookup-provider (settings-providers settings) "lab"))
+                          "API key dialog stores entered key")
+             (check-equal "max" (settings-thinking settings)
+                          "login dialog selects thinking level")
+             (check-equal "fast" (settings-speed-label settings)
+                          "login dialog selects compute speed"))
+        (clear-pending-input)))))
 
 (defun session-tests (root)
   (format t "~%-- Sessions --~%")
@@ -1059,7 +1112,145 @@ SECRET_SKILL_TOKEN
       (ui-scroll-conversation scroll-ui 5)
       (ok (plusp (ui-scroll-offset scroll-ui)) "conversation scrolls up")
       (ui-scroll-conversation scroll-ui -1000)
-      (check-equal 0 (ui-scroll-offset scroll-ui) "conversation scroll resets to bottom"))))
+      (check-equal 0 (ui-scroll-offset scroll-ui) "conversation scroll resets to bottom"))
+    (let ((completion-ui (make-ui settings :stream (make-string-output-stream)))
+          (*completion-providers* '("deepseek" "openai"))
+          (*completion-current-provider* "deepseek"))
+      (setf (ui-fullscreen-p completion-ui) t
+            (ui-input-active-p completion-ui) t
+            (ui-completion-enabled-p completion-ui) t)
+      (ui-set-input completion-ui "/login")
+      (ui-complete-input completion-ui)
+      (check-equal "/login deepseek" (ui-input completion-ui)
+                   "Tab after /login selects a provider subcommand"))
+    (let ((line-ui (make-ui settings :stream (make-string-output-stream)))
+          (*completion-providers* '("deepseek" "openai"))
+          (*completion-current-provider* "deepseek"))
+      (setf (ui-fullscreen-p line-ui) t
+            (ui-raw-mode-p line-ui) t
+            (ui-width line-ui) 80
+            (ui-height line-ui) 24)
+      (clear-pending-input)
+      (dolist (character (coerce "/login" 'list))
+        (queue-input-char character))
+      (queue-input-char #\Tab)
+      (queue-input-char #\Newline)
+      (unwind-protect
+           (check-equal "/login deepseek"
+                        (ui-read-line line-ui :completion-enabled-p t)
+                        "fullscreen /login Tab completes provider subcommand")
+        (clear-pending-input)))
+    (let* ((prompt-stream (make-string-output-stream))
+           (prompt-ui (make-ui settings :stream prompt-stream)))
+      (setf (ui-fullscreen-p prompt-ui) t
+            (ui-raw-mode-p prompt-ui) t
+            (ui-width prompt-ui) 80
+            (ui-height prompt-ui) 24)
+      (clear-pending-input)
+      (dolist (character (coerce "sk-abc" 'list))
+        (queue-input-char character))
+      (queue-input-char #\Backspace)
+      (queue-input-char #\d)
+      (queue-input-char #\Newline)
+      (unwind-protect
+           (check-equal "sk-abd"
+                        (ui-prompt-text prompt-ui "Login" "API key")
+                        "prompt dialog edits and returns entered text")
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-input-char #\Escape)
+      (unwind-protect
+           (check-equal nil
+                        (ui-prompt-text prompt-ui "Login" "API key")
+                        "prompt dialog cancel returns nil")
+        (clear-pending-input)))
+    (let* ((feedback-stream (make-string-output-stream))
+           (feedback-ui (make-ui settings :stream feedback-stream)))
+      (setf (ui-fullscreen-p feedback-ui) t
+            (ui-width feedback-ui) 100
+            (ui-height feedback-ui) 30)
+      (ui-user-message feedback-ui "hello")
+      (ui-command-echo feedback-ui "/login deepseek")
+      (ui-info feedback-ui "Logged in notice")
+      (ui-warning feedback-ui "warning text")
+      (ui-error feedback-ui "error text")
+      (ok (null (find-if (lambda (entry)
+                           (member (ui-entry-kind entry)
+                                   '(:notice :warning :error :raw)))
+                         (ui-entries feedback-ui)))
+          "system output stays out of conversation entries")
+      (let ((feedback-lines (ui-feedback-visual-lines feedback-ui 100))
+            (visual-lines (ui-visual-lines feedback-ui 100)))
+        (ok (find-if (lambda (line) (search "Logged in notice" line))
+                     feedback-lines)
+            "login notification shown in feedback area")
+        (ok (find-if (lambda (line) (search "warning text" line))
+                     feedback-lines)
+            "warning shown in feedback area")
+        (ok (find-if (lambda (line) (search "error text" line))
+                     feedback-lines)
+            "error shown in feedback area")
+        (ok (not (find-if (lambda (line)
+                            (or (search "Logged in notice" line)
+                                (search "warning text" line)
+                                (search "error text" line)
+                                (search "/login deepseek" line)))
+                          visual-lines))
+            "notifications excluded from conversation transcript")
+        (ok (find-if (lambda (line) (search "hello" line)) visual-lines)
+            "user message remains in conversation transcript"))
+      (ui-clear-feedback feedback-ui)
+      (check-equal 0 (length (ui-feedback feedback-ui))
+                   "feedback clears before next input"))
+    (let* ((modal-ui (make-ui settings :stream (make-string-output-stream)))
+           (modal (make-ui-modal
+                   :kind :prompt
+                   :title "Login"
+                   :message "API key for DeepSeek (deepseek)"
+                   :edit-text "sk-test")))
+      (let ((text (format nil "~{~A~%~}"
+                          (ui-modal-render-lines modal-ui modal 80 24))))
+        (ok (search "Login" text) "prompt modal shows title")
+        (ok (search "API key for DeepSeek (deepseek)" text)
+            "prompt modal shows message")
+        (ok (search "sk-test_" text) "prompt modal shows editable text")))
+    (let* ((theme-ui (make-ui settings :stream (make-string-output-stream))))
+      (dolist (theme *theme-names*)
+        (ok (find theme *theme-palettes* :key #'first :test #'string=)
+            (format nil "palette present for ~A" theme)))
+      (setf (settings-theme settings) "the-foundation")
+      (check-equal (theme-color-style "#002FA7" :bold t)
+                   (ui-theme-style theme-ui :accent)
+                   "foundation accent color")
+      (check-equal (theme-color-style "#BC1C26" :bold t)
+                   (ui-theme-style theme-ui :error)
+                   "foundation error color")
+      (setf (settings-theme settings) "endfield")
+      (check-equal (theme-color-style "#F2C900" :bold t)
+                   (ui-theme-style theme-ui :accent)
+                   "endfield accent color")
+      (let ((palette (second (assoc "endfield" *theme-palettes*
+                                    :test #'string=))))
+        (check-equal (theme-color-style "#1B1F26" :background t)
+                     (getf palette :background)
+                     "endfield background color")
+        (check-equal (theme-color-style "#D6DCE5")
+                     (getf palette :user)
+                     "endfield user color")
+        (check-equal (theme-color-style "#5C687A")
+                     (getf palette :muted)
+                     "endfield muted color"))
+      (setf (settings-theme settings) "rhodes-island")
+      (check-equal (theme-color-style "#4FC3F7" :bold t)
+                   (ui-theme-style theme-ui :accent)
+                   "rhodes island accent color")
+      (check-equal (theme-color-style "#FFD100" :bold t)
+                   (ui-theme-style theme-ui :warning)
+                   "rhodes island hazard yellow")
+      (check-equal (theme-color-style "#FFFFFF")
+                   (ui-theme-style theme-ui :user)
+                   "rhodes island white")
+      (setf (settings-theme settings) "nascence"))))
 
 (defun capability-tests (root)
   (format t "~%-- Model capabilities, parsing, and status --~%")
@@ -1210,8 +1401,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.3-rc1" :tag "v0.0.3-rc1"
-                    :name "Common Harness v0.0.3-rc1 - NASCENSE-2"
+              (list :version "0.0.3-rc2" :tag "v0.0.3-rc2"
+                    :name "Common Harness v0.0.3-rc2 - NASCENSE-2"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1219,7 +1410,7 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3-rc1 · latest v0.0.3-rc1 · up to date"
+          (ok (search "Common Harness v0.0.3-rc2 · latest v0.0.3-rc2 · up to date"
                       text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
@@ -1235,7 +1426,7 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3-rc1 → v0.1.0 · update available — Run /update to install"
+          (ok (search "Common Harness v0.0.3-rc2 → v0.1.0 · update available — Run /update to install"
                       text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)

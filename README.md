@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.3-rc1 - NASCENSE-2** is a coding-agent harness written in
+**Common Harness v0.0.3-rc2 - NASCENSE-2** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -17,8 +17,9 @@ SBCL, ASDF/UIOP, and optional system tools.
   and Windows console raw-input completion.
 - **Providers**: OpenAI-compatible, Anthropic Message, GitHub Copilot, Gemini,
   OpenRouter, local Ollama/LM Studio, and custom endpoints.
-- **Login flow**: `/login PROVIDER` fetches models and lets you choose the
-  model, thinking level (`low`/`high`/`max`), and compute speed
+- **Login flow**: Tab after `/login` selects a provider subcommand;
+  `/login PROVIDER` then opens fullscreen dialogs for the API key, model,
+  thinking level (`low`/`high`/`max`), and compute speed
   (`standard`/`fast`/`ultrafast`).
 - **Tools**: file read/write/edit, glob/grep, shell, skills, plus model-gated
   `web_search`, `web_fetch`, `parse_file`, `ocr_image`, `transcribe_audio`,
@@ -56,7 +57,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version (required for pre-releases) or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.3-rc1 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.3-rc2 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -66,7 +67,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version (required for pre-releases) or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.3-rc1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.3-rc2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -76,7 +77,7 @@ GitHub release when `--version`/`-Version` is omitted, download the matching
 asset, verify `SHA256SUMS` when available, install `cm`/`cm.exe`, and copy the
 packaged `settings.json` and `skills/` only when those files do not already
 exist. Pre-releases are not returned by GitHub's "latest" endpoint, so pass
-their exact version (for example `0.0.3-rc1`). Use
+their exact version (for example `0.0.3-rc2`). Use
 `--dry-run`/`-DryRun` to inspect the detected platform and URL without
 downloading. Supported overrides include prefix, config directory, OS/arch,
 release API URL, and download base URL (environment variables are documented
@@ -111,7 +112,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.3-rc1 - NASCENSE-2
+./dist/cm --version           # Common Harness v0.0.3-rc2 - NASCENSE-2
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -209,9 +210,11 @@ implemented; OAuth login is not supported (API keys only).
 - `/login` alone lists providers and status (`logged in (stored key)`,
   `logged in (environment key)`, `not logged in`, `no API key required`) and
   hides models until login.
-- `/login PROVIDER` fetches the provider model index, then presents selectors
-  for model, thinking level, and compute speed. Fullscreen TUI uses popups;
-  line-based interactive terminals use prompts; piped scripts keep defaults.
+- Tab after `/login` selects a provider subcommand (for example
+  `/login deepseek`). `/login PROVIDER` fetches the provider model index and
+  presents dialogs for the API key (when required), model, thinking level,
+  and compute speed. Fullscreen TUI uses centered popups; line-based
+  interactive terminals use prompts; piped scripts keep defaults.
 - Keys are stored in `<settings-dir>/credentials.json` (`0600` on POSIX);
   `settings.json` never contains API keys. Stored keys take precedence over
   environment variables; `/logout [PROVIDER]` removes a stored key.
@@ -231,6 +234,23 @@ implemented; OAuth login is not supported (API keys only).
 - Context: `agent.context_length` (default `128000`), `agent.max_tokens`,
   and `auto_compaction` (default on) trim oldest complete turns when needed.
   Use `/context [TOKENS]` to inspect or change the budget.
+- Non-model output: warnings, errors, command output, and login
+  notifications render in a separate feedback area outside the conversation
+  transcript and are never added to the model context.
+
+### Themes
+
+Set the TUI palette with `/settings set theme NAME` or the settings popup
+(`/settings`). Built-in themes:
+
+`nascence` (default), `ocean`, `forest`, `amber`, `mono`, `light`, `github`,
+`dracula`, `gruvbox`, `iceberg`, `moonfly`, `night-owl`, `nightly`,
+`tokyo-night`, `afterglow`, `the-foundation` (The Foundation, Arknights:
+Endfield: `#002FA7`, `#F0F4FA`, `#CDB272`, `#BC1C26`), `endfield`
+(`#F2C900`, `#D6DCE5`, `#1B1F26`, `#5C687A`), and `rhodes-island`
+(light blue, hazard yellow, and white). Names are case-insensitive and spaces
+are accepted (`Tokyo Night`, `Night Owl`, `The Foundation`, `Rhodes Island`).
+Modern palettes emit 24-bit ANSI truecolor sequences.
 
 ### Model capabilities
 
@@ -256,8 +276,9 @@ Built-in rules enable:
 
 Override per provider with `capabilities` and `model_capabilities` (including
 `"*"`), and set `asr_model`, `tts_model`, `ocr_model` in settings. Harness
-warnings (tool truncation, capability failures) are shown only in the TUI and
-are never included in the model conversation context.
+warnings (tool truncation, capability failures), errors, and login or command
+notifications are shown in the TUI feedback area and are never included in
+the model conversation context.
 
 ## Customization
 
@@ -390,8 +411,10 @@ tests/                unit (Lisp) and mocked end-to-end (Python) tests
 
 Model loop: `chat -> stream text/tool calls -> execute tools -> append
 results -> repeat` until the model answers or `agent.max_steps` is reached.
-The TUI renders transcript entries separately from the model message list so
-UI-only warnings never leak into prompts.
+The conversation transcript contains only user prompts, assistant output,
+thinking, and tool activity; system feedback (warnings, errors, command
+output, and login notifications) is stored separately and never enters the
+model context.
 
 Data locations (defaults):
 
@@ -428,7 +451,7 @@ sensitive source and tool output.
   where sid no longer ships SBCL). Each archive is validated to contain only
   the binary, `skills/`, and `settings.json` before publishing;
   `scripts/install-release.sh`/`.ps1` select the matching asset and verify
-  checksums. Pre-release tags such as `v0.0.3-rc1` are published as GitHub
+  checksums. Pre-release tags such as `v0.0.3-rc2` are published as GitHub
   pre-releases with `--latest=false`.
 - Windows console support uses Win32 APIs for raw key input, UTF-16 output,
   terminal sizing/resize, and VT processing, so live completion and popups
