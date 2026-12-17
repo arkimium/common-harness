@@ -17,6 +17,8 @@ Options:
   --prefix DIR       Install prefix recorded for scripts (default: \$PREFIX or ~/.local)
   --config-dir DIR   Config directory recorded for install (default: \$XDG_CONFIG_HOME/common-harness)
   --sbcl PATH        SBCL executable (default: \$COMMON_HARNESS_SBCL, \$SBCL, or sbcl)
+  --os OS            OS label to record (default: \$COMMON_HARNESS_OS or host)
+  --arch ARCH        CPU architecture to record (default: \$COMMON_HARNESS_ARCH or host)
   -h, --help         Show this help
 EOF
 }
@@ -24,6 +26,8 @@ EOF
 PREFIX="${PREFIX:-${HOME:-.}/.local}"
 CONFIG_DIR="${COMMON_HARNESS_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-.}/.config}/common-harness}"
 SBCL_OPTION="${COMMON_HARNESS_SBCL:-${SBCL:-sbcl}}"
+OS_OPTION="${COMMON_HARNESS_OS:-}"
+ARCH_OPTION="${COMMON_HARNESS_ARCH:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +44,16 @@ while [ $# -gt 0 ]; do
     --sbcl)
       [ $# -ge 2 ] || die "--sbcl needs an executable path"
       SBCL_OPTION=$2
+      shift 2
+      ;;
+    --os)
+      [ $# -ge 2 ] || die "--os needs a name"
+      OS_OPTION=$2
+      shift 2
+      ;;
+    --arch)
+      [ $# -ge 2 ] || die "--arch needs a name"
+      ARCH_OPTION=$2
       shift 2
       ;;
     -h|--help)
@@ -63,8 +77,18 @@ RG_PATH=$(command -v rg 2>/dev/null || true)
 TIMEOUT_PATH=$(command -v timeout 2>/dev/null || true)
 G_TIMEOUT_PATH=$(command -v gtimeout 2>/dev/null || true)
 
-OS=$(detect_os)
-ARCH=$(detect_arch)
+if [ -n "$OS_OPTION" ]; then
+  OS=$(normalize_os "$OS_OPTION")
+else
+  OS=$(detect_os)
+fi
+if [ -n "$ARCH_OPTION" ]; then
+  ARCH=$(normalize_arch "$ARCH_OPTION")
+else
+  ARCH=$(detect_arch)
+fi
+[ -n "$OS" ] || die "OS must not be empty"
+[ -n "$ARCH" ] || die "CPU architecture must not be empty"
 PLATFORM="$OS-$ARCH"
 VERSION=$(read_version "$ROOT_DIR")
 [ -n "$VERSION" ] || die "Could not read :version from $ROOT_DIR/common-harness.asd"

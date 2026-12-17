@@ -1,10 +1,48 @@
 $ErrorActionPreference = "Stop"
 
+function Normalize-OS {
+    param([string]$Name)
+    $value = ([string]$Name).Trim().ToLowerInvariant()
+    switch -Regex ($value) {
+        '^linux' { return "linux" }
+        '^(darwin|macos|osx)' { return "macos" }
+        '^(mingw|msys|cygwin|windows|winnt)' { return "windows" }
+        '^freebsd' { return "freebsd" }
+        '^openbsd' { return "openbsd" }
+        '^netbsd' { return "netbsd" }
+        '^dragonfly' { return "dragonfly" }
+        '^(sunos|solaris)' { return "solaris" }
+        default { return $value }
+    }
+}
+
 function Get-HostOS {
-    if ($IsWindows -or $env:OS -eq "Windows_NT") { return "windows" }
+    if ($IsWindows -or $env:OS -like "Windows*" -or $env:WINDIR) { return "windows" }
     if ($IsMacOS) { return "macos" }
     if ($IsLinux) { return "linux" }
-    return "unknown"
+    try {
+        $name = (& uname -s 2>$null)
+    } catch {
+        $name = "unknown"
+    }
+    return Normalize-OS ([string]$name)
+}
+
+function Normalize-Arch {
+    param([string]$Name)
+    $value = ([string]$Name).Trim().ToLowerInvariant()
+    switch -Regex ($value) {
+        '^(x86_64|amd64|x64|x86-64)$' { return "x86_64" }
+        '^(arm64|aarch64)$' { return "arm64" }
+        '^(armv7.*|armv8l|arm)$' { return "arm" }
+        '^(i386|i486|i586|i686|x86)$' { return "x86" }
+        '^ppc64le$' { return "ppc64le" }
+        '^ppc64$' { return "ppc64" }
+        '^riscv64$' { return "riscv64" }
+        '^s390x$' { return "s390x" }
+        '^(loongarch64|loongarch|loong64|la64)$' { return "loongarch64" }
+        default { return $value }
+    }
 }
 
 function Get-HostArch {
@@ -17,17 +55,7 @@ function Get-HostArch {
             $arch = "unknown"
         }
     }
-    switch -Regex ([string]$arch) {
-        '^(x86_64|amd64|AMD64)$' { return "x86_64" }
-        '^(arm64|aarch64|ARM64)$' { return "arm64" }
-        '^(armv7.*|armv8l|arm)$' { return "arm" }
-        '^(i386|i486|i586|i686|x86)$' { return "x86" }
-        '^(ppc64le)$' { return "ppc64le" }
-        '^(ppc64)$' { return "ppc64" }
-        '^(riscv64)$' { return "riscv64" }
-        '^(s390x)$' { return "s390x" }
-        default { return ([string]$arch).ToLowerInvariant() }
-    }
+    return Normalize-Arch ([string]$arch)
 }
 
 function Get-CommonHarnessVersion {

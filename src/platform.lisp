@@ -2,7 +2,7 @@
 
 ;;;; Cross-platform host detection and process/filesystem helpers. The app
 ;;;; targets SBCL, which runs on Linux, macOS, Windows, and the BSDs across
-;;;; x86, x86-64, arm, arm64, ppc64, and riscv64.
+;;;; x86, x86-64, arm, arm64, ppc64, riscv64, and loongarch64.
 
 (defun operating-system-name ()
   (let ((name (string-downcase (string (or (uiop:operating-system) :unknown)))))
@@ -21,6 +21,8 @@
        "x86")
       ((member name '("arm" "armv7" "armv7l") :test #'string=)
        "arm")
+      ((member name '("loongarch64" "loongarch" "loong64" "la64") :test #'string=)
+       "loongarch64")
       (t name))))
 
 (defun platform-tag ()

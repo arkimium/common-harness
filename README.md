@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.2-patch2 - NASCENCE** is a coding-agent harness written in Common
+**Common Harness v0.0.2-patch3 - NASCENCE** is a coding-agent harness written in Common
 Lisp. It provides a fullscreen terminal chat loop with live slash-command and
 option completion, streaming thought/tool transcripts, ESC interruption and F5
 retry, file/search/shell tools, built-in and custom agents, API-key login with
@@ -22,7 +22,8 @@ The JSON parser/encoder, SSE handling, and tool loop are in this repository.
 
 Builds are native to the host OS/CPU. SBCL does not cross-compile, so run the
 build scripts on each target platform (Linux/macOS/BSD/Windows on x86_64,
-arm64, x86, arm, ppc64, riscv64, etc. as supported by your SBCL build).
+arm64, x86, arm, ppc64, riscv64, loongarch64, etc. as supported by your SBCL
+build).
 
 ## Quick start
 
@@ -45,7 +46,7 @@ Build the standalone executable release:
 ```sh
 make release
 ./dist/cm --version
-# Common Harness v0.0.2-patch2 - NASCENCE
+# Common Harness v0.0.2-patch3 - NASCENCE
 ```
 
 ### Cross-platform build, config, compile, and install scripts
@@ -71,8 +72,10 @@ Windows PowerShell equivalents:
 Options and defaults:
 
 - `config.sh`/`config.ps1` accept `--prefix DIR` (or `-Prefix`), `--config-dir DIR`,
-  and `--sbcl PATH`. They verify SBCL and curl, detect OS/CPU architecture, and
-  write `build/platform.env` (`COMMON_HARNESS_OS`, `COMMON_HARNESS_ARCH`,
+  `--sbcl PATH`, `--os OS` (or `-OS`), and `--arch ARCH` (or `-Arch`). OS and
+  CPU architecture default to host detection (or `COMMON_HARNESS_OS` /
+  `COMMON_HARNESS_ARCH`). They verify SBCL and curl and write
+  `build/platform.env` (`COMMON_HARNESS_OS`, `COMMON_HARNESS_ARCH`,
   `COMMON_HARNESS_PLATFORM`, tool paths, version).
 - `compile.sh`/`compile.ps1` run `scripts/compile.lisp`, which forces an ASDF
   compile of `common-harness` and reloads it.
@@ -88,7 +91,14 @@ Options and defaults:
   `<config>/settings.json` only if missing, and install the example
   `code-review` skill when absent. They never overwrite existing settings.
 - `make configure`, `make compile`, `make build`, `make release`, and
-  `make install` wrap the POSIX scripts.
+  `make install` use the POSIX scripts on Linux/macOS/BSD and the PowerShell
+  scripts on Windows. `make help` lists targets and options.
+- Makefile options: `OS=linux|macos|windows|freebsd|...`,
+  `ARCH=x86_64|arm64|arm|x86|ppc64le|riscv64|s390x|loongarch64`, `SBCL=PATH`,
+  `PYTHON=PATH`, `POWERSHELL=PATH`, `CLEAN=1`, `NO_PACKAGE=1`,
+  `PREFIX=DIR`, `CONFIG_DIR=DIR`, `SOURCE=DIR`, `ARGS=...`, `BUILD_ARGS=...`,
+  `INSTALL_ARGS=...`. `OS`/`ARCH` default to host detection and are passed
+  through to `build/platform.env`.
 - Build metadata is written to `build/platform.env`; artifacts go to `dist/`.
 - Run the build on the target OS/architecture (or in a CI matrix); the output
   is a native SBCL executable for that platform.
@@ -118,7 +128,7 @@ Provider selection and model can also come from `COMMON_HARNESS_PROVIDER`,
 Interactive sessions on a TTY open a fullscreen alternate-screen UI with
 clearly separated regions:
 
-- top header: `Common Harness v0.0.2-patch2 - NASCENCE · Workspace: {path}`;
+- top header: `Common Harness v0.0.2-patch3 - NASCENCE · Workspace: {path}`;
 - a `skills: ...` line and `/help commands · Tab completes · Ctrl+E expand · quit` hint;
 - scrollable transcript with distinct bordered blocks for user messages,
   assistant prose, thinking blocks, tool/commands, shell output, notices,
@@ -179,7 +189,7 @@ Settings use general programming defaults: `theme=nascence`,
 Non-TTY/piped runs keep plain line output. The interactive banner in that mode is:
 
 ```text
-Common Harness v0.0.2-patch2 - NASCENCE
+Common Harness v0.0.2-patch3 - NASCENCE
 Workspace: /home/celinina/Projects/common-harness
 Model: deepseek/deepseek-v4-pro in expert with high thinking
 skills: skill0
@@ -868,12 +878,16 @@ streaming providers. No network or API keys are required.
 make unit          # JSON, settings, providers, agents, thinking, auth, sessions, skills, tools
 make integration   # mock OpenAI-compatible + Anthropic loops, CLI commands
 make test          # both
-make configure     # scripts/config.sh
-make compile       # scripts/compile.sh
-make build         # scripts/build.sh (native executable + package)
+make configure     # dependency check + platform.env (POSIX/PowerShell scripts)
+make compile       # ASDF compile
+make build         # native executable + package
 make release       # alias for build
-make install       # build then scripts/install.sh
+make install       # build then install
+make help          # targets, variables, and current platform
 ```
+Run `make help` for platform options and defaults. `OS` and `ARCH` default to
+host detection; builds are native to the host SBCL target.
+
 The unit suite exercises the portable timeout watchdog, platform detection,
 custom provider login without an API key env var, and file-permission checks
 skipped on Windows.

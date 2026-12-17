@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.2-patch2 - NASCENCE"
+RELEASE_NAME = "Common Harness v0.0.2-patch3 - NASCENCE"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -1529,8 +1529,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
     }
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.2-patch3",
-        "name": "Common Harness v0.0.2-patch3 - NASCENCE",
+        "tag_name": "v0.0.2-patch4",
+        "name": "Common Harness v0.0.2-patch4 - NASCENCE",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1549,7 +1549,7 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               "update offer uses a popup window")
         session.send(b"y")
         downloading = session.read_until(
-            lambda data: b"Downloading Common Harness v0.0.2-patch3" in data,
+            lambda data: b"Downloading Common Harness v0.0.2-patch4" in data,
             timeout=10.0,
         )
         check(downloading, "agreed download starts automatically",
@@ -1560,14 +1560,14 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
         )
         check(progress, "download progress appears in fixed top line",
               session.text()[-1200:])
-        done_text = "Update v0.0.2-patch3 downloaded — run /update to apply"
+        done_text = "Update v0.0.2-patch4 downloaded — run /update to apply"
         done = session.read_until(
             lambda data: done_text.encode() in data, timeout=20.0
         )
         check(done, "download completion prompts /update",
               session.text()[-1200:])
         noticed = session.read_until(
-            lambda data: b"Update v0.0.2-patch3 downloaded. Run /update to apply." in data,
+            lambda data: b"Update v0.0.2-patch4 downloaded. Run /update to apply." in data,
             timeout=5.0,
         )
         check(noticed, "download completion notice shown", session.text()[-1200:])
@@ -1580,8 +1580,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.2-patch2",
-        "name": "Common Harness v0.0.2-patch2 - NASCENCE",
+        "tag_name": "v0.0.2-patch3",
+        "name": "Common Harness v0.0.2-patch3 - NASCENCE",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
