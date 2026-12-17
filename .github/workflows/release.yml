@@ -35,38 +35,38 @@ jobs:
             runner: ubuntu-latest
             family: posix
             mode: qemu
+            arch: x86
             docker_platform: linux/386
             docker_image: debian:sid
           - platform: linux-arm
             runner: ubuntu-latest
             family: posix
             mode: qemu
+            arch: arm
             docker_platform: linux/arm/v7
-            docker_image: debian:sid
+            docker_image: debian:bookworm
           - platform: linux-ppc64le
             runner: ubuntu-latest
             family: posix
             mode: qemu
+            arch: ppc64le
             docker_platform: linux/ppc64le
             docker_image: debian:sid
           - platform: linux-riscv64
             runner: ubuntu-latest
             family: posix
             mode: qemu
+            arch: riscv64
             docker_platform: linux/riscv64
-            docker_image: debian:sid
-          - platform: linux-s390x
-            runner: ubuntu-latest
-            family: posix
-            mode: qemu
-            docker_platform: linux/s390x
             docker_image: debian:sid
           - platform: linux-loongarch64
             runner: ubuntu-latest
             family: posix
             mode: qemu
+            arch: loongarch64
             docker_platform: linux/loong64
             docker_image: ghcr.io/loong64/debian:forky
+            qemu_cpu: max
           - platform: macos-x86_64
             runner: macos-15-intel
             family: posix
@@ -111,23 +111,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --platform "${{ matrix.docker_platform }}" \
-            --security-opt seccomp=unconfined \
-            -e DEBIAN_FRONTEND=noninteractive \
-            -e HOST_UID="$(id -u)" \
-            -e HOST_GID="$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -w /workspace \
-            "${{ matrix.docker_image }}" \
-            bash -lc '
-              set -euo pipefail
-              apt-get update
-              apt-get install -y --no-install-recommends sbcl curl ca-certificates tar gzip
-              chmod +x scripts/*.sh
-              ./scripts/build.sh --clean
-              ./dist/cm --version
-              chown -R "${HOST_UID}:${HOST_GID}" dist build 2>/dev/null || true
-            '
+          docker_args=(
+            run --rm --platform "${{ matrix.docker_platform }}"
+            --security-opt seccomp=unconfined
+            -e DEBIAN_FRONTEND=noninteractive
+            -e HOST_UID="$(id -u)"
+            -e HOST_GID="$(id -g)"
+            -e COMMON_HARNESS_OS=linux
+            -e COMMON_HARNESS_ARCH="${{ matrix.arch }}"
+            -v "$GITHUB_WORKSPACE:/workspace"
+            -w /workspace
+          )
+          if [ -n "${{ matrix.qemu_cpu }}" ]; then
+            docker_args+=(-e "QEMU_CPU=${{ matrix.qemu_cpu }}")
+          fi
+          docker "${docker_args[@]}" "${{ matrix.docker_image }}" bash -lc '
+            set -euo pipefail
+            apt-get update
+            apt-get install -y --no-install-recommends sbcl curl ca-certificates tar gzip
+            chmod +x scripts/*.sh
+            ./scripts/build.sh --clean
+            ./dist/cm --version
+            chown -R "${HOST_UID}:${HOST_GID}" dist build 2>/dev/null || true
+          '
 
       - name: Build native executable (Windows)
         if: matrix.family == 'windows'

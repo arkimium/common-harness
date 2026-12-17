@@ -44,7 +44,7 @@ Assets are named `common-harness-<version>-<os>-<arch>.tar.gz` (POSIX) or
 | Platform | Pre-built asset | Installer |
 | --- | --- | --- |
 | Linux x86_64 / arm64 / x86 / arm | `linux-x86_64`, `linux-arm64`, `linux-x86`, `linux-arm` `.tar.gz` | `install` |
-| Linux ppc64le / riscv64 / s390x / loongarch64 | `linux-ppc64le`, `linux-riscv64`, `linux-s390x`, `linux-loongarch64` `.tar.gz` | `install` |
+| Linux ppc64le / riscv64 / loongarch64 | `linux-ppc64le`, `linux-riscv64`, `linux-loongarch64` `.tar.gz` | `install` |
 | macOS x86_64 (Intel) / arm64 (Apple Silicon) | `macos-x86_64`, `macos-arm64` `.tar.gz` | `install` |
 | Windows x86_64 / arm64 | `windows-x86_64`, `windows-arm64` `.zip` | `install.ps1` |
 | Other SBCL targets (BSD, etc.) | build from source | `scripts/build.sh` / `scripts/build.ps1` |
@@ -141,7 +141,7 @@ Windows PowerShell:
 `Makefile` targets: `run`, `configure`, `compile`, `build`, `release`,
 `install`, `unit`, `integration`, `test`, `clean`, `help`. Useful variables:
 `OS=linux|macos|windows|freebsd|...`,
-`ARCH=x86_64|arm64|x86|arm|ppc64le|riscv64|s390x|loongarch64|...`,
+`ARCH=x86_64|arm64|x86|arm|ppc64le|riscv64|loongarch64|...`,
 `SBCL=PATH`, `PREFIX=DIR`, `CONFIG_DIR=DIR`, `CLEAN=1`, `NO_PACKAGE=1`. SBCL
 builds native executables only; run builds on the target OS/architecture (or
 in the CI release matrix, which runs Linux secondary architectures inside
@@ -414,18 +414,19 @@ sensitive source and tool output.
 
 | OS | Architectures | Pre-built release | Source build | TUI / shell notes |
 | --- | --- | --- | --- | --- |
-| Linux | `x86_64`, `arm64`, `x86`, `arm` (armv7), `ppc64le`, `riscv64`, `s390x`, `loongarch64` | Yes (GitHub Actions) | Yes | POSIX raw `sb-posix` TUI, `/bin/sh` tool |
+| Linux | `x86_64`, `arm64`, `x86`, `arm` (armv7), `ppc64le`, `riscv64`, `loongarch64` | Yes (GitHub Actions) | Yes | POSIX raw `sb-posix` TUI, `/bin/sh` tool |
 | macOS | `x86_64` (Intel), `arm64` (Apple Silicon) | Yes (GitHub Actions) | Yes | POSIX raw TUI, `/bin/sh` tool |
 | Windows | `x86_64`, `arm64` | Yes (GitHub Actions) | Yes | Win32 console raw-input TUI, PowerShell/cmd tool transport |
 | FreeBSD/OpenBSD/NetBSD/DragonFly/Solaris | SBCL-supported | Not published | Yes (native SBCL) | POSIX scripts; ANSI TUI |
 
 - SBCL native executables cannot be cross-compiled; run builds on the target
-  platform. The `Release` GitHub Actions workflow builds twelve pre-built
+  platform. The `Release` GitHub Actions workflow builds eleven pre-built
   assets on `v*` tag pushes: native runners for Linux/macOS/Windows x86_64 and
   arm64, plus QEMU-emulated Debian containers for Linux x86, arm, ppc64le,
-  riscv64, s390x, and loongarch64 (using `ghcr.io/loong64/debian:forky` for
-  loong64 with SBCL installed from the distribution). Each archive is validated
-  to contain only the binary, `skills/`, and `settings.json` before publishing;
+  riscv64, and loongarch64 (using `ghcr.io/loong64/debian:forky` for loong64
+  with SBCL installed from Debian unstable, and Debian bookworm for armhf
+  where sid no longer ships SBCL). Each archive is validated to contain only
+  the binary, `skills/`, and `settings.json` before publishing;
   `scripts/install-release.sh`/`.ps1` select the matching asset and verify
   checksums. Pre-release tags such as `v0.0.3-rc1` are published as GitHub
   pre-releases with `--latest=false`.
