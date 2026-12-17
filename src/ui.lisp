@@ -1124,6 +1124,12 @@
          (matches (completion-items-for-input input))
          (cycle (ui-completion-cycle ui)))
     (cond
+      ((and cycle
+            (plusp (length cycle))
+            (string= input
+                     (completion-item-value
+                      (nth (ui-completion-cycle-index ui) cycle))))
+       (ui-cycle-completion ui 1))
       ((null matches) nil)
       ((= (length matches) 1)
        (let* ((item (first matches))
