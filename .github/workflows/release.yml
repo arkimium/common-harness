@@ -128,7 +128,31 @@ jobs:
           docker "${docker_args[@]}" "${{ matrix.docker_image }}" bash -lc '
             set -euo pipefail
             apt-get update
-            apt-get install -y --no-install-recommends sbcl curl ca-certificates tar gzip
+            if [ "${{ matrix.platform }}" = "linux-loongarch64" ]; then
+              # Debian still ships SBCL 2.6.4, whose loongarch64 TLS allocator
+              # uses an instruction form QEMU rejects. Arch Loong64 ships 2.6.11
+              # with the upstream fix; install it alongside Debian runtime libs.
+              apt-get install -y --no-install-recommends curl ca-certificates tar gzip zstd libzstd1
+              sbcl_sha="db28dac37968e7c4f7a8ecd4988563c63ab777c9f3079272df0058d1854a587a"
+              sbcl_file="sbcl-2.6.11-1-loong64.pkg.tar.zst"
+              downloaded=0
+              for mirror in \
+                https://mirrors.nju.edu.cn/loongarch/archlinux \
+                https://mirror.iscas.ac.cn/loongarch/archlinux \
+                https://mirrors.pku.edu.cn/loongarch/archlinux; do
+                if curl -fsSL --retry 2 --connect-timeout 20 --max-time 300 \
+                    --output "/tmp/$sbcl_file" "$mirror/extra/os/loong64/$sbcl_file"; then
+                  downloaded=1
+                  break
+                fi
+              done
+              [ "$downloaded" = 1 ] || { echo "could not download Arch Loong64 SBCL package" >&2; exit 1; }
+              echo "$sbcl_sha  /tmp/$sbcl_file" | sha256sum -c -
+              tar --zstd -xf "/tmp/$sbcl_file" -C / usr/bin/sbcl usr/lib/sbcl
+              /usr/bin/sbcl --version
+            else
+              apt-get install -y --no-install-recommends sbcl curl ca-certificates tar gzip
+            fi
             chmod +x scripts/*.sh
             ./scripts/build.sh --clean
             ./dist/cm --version

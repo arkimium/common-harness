@@ -78,7 +78,7 @@
    :name "common-harness-command-timeout")
   #-sb-thread
   (progn
-    (declare (ignore process timeout timed-out-cell))
+    (values process timeout timed-out-cell)
     nil))
 
 (defun stop-command-watchdog (watchdog)
