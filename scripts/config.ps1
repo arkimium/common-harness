@@ -43,6 +43,7 @@ if (-not $ConfigDir) {
 
 $sbclPath = Resolve-SbclPath -Requested $Sbcl
 $sbclVersion = (& $sbclPath --version 2>&1 | Select-Object -First 1)
+$sbclArch = Get-SbclRuntimeArch -SbclPath $sbclPath
 $curlPath = Resolve-CurlPath
 $rgCmd = Get-Command rg -ErrorAction SilentlyContinue
 $osOption = $OS
@@ -53,6 +54,9 @@ $targetOs = if ($osOption) { Normalize-OS $osOption } else { Get-HostOS }
 $targetArch = if ($archOption) { Normalize-Arch $archOption } else { Get-HostArch }
 if (-not $targetOs) { throw "OS must not be empty." }
 if (-not $targetArch) { throw "CPU architecture must not be empty." }
+if ($sbclArch -and $sbclArch -ne "unknown" -and $sbclArch -ne $targetArch) {
+    throw "SBCL runtime architecture ($sbclArch) does not match target architecture ($targetArch); SBCL builds are native only. Use a matching SBCL or pass -Arch $sbclArch."
+}
 $platform = "$targetOs-$targetArch"
 $version = Get-CommonHarnessVersion -Root $Root
 
@@ -66,6 +70,7 @@ $values = [ordered]@{
     COMMON_HARNESS_PLATFORM = $platform
     COMMON_HARNESS_SBCL = $sbclPath
     COMMON_HARNESS_SBCL_VERSION = ($sbclVersion -join " ")
+    COMMON_HARNESS_SBCL_ARCH = $sbclArch
     COMMON_HARNESS_CURL = $curlPath
     COMMON_HARNESS_RG = $(if ($rgCmd) { Get-CommandPath $rgCmd } else { "" })
     COMMON_HARNESS_PREFIX = $Prefix

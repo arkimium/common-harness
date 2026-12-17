@@ -130,6 +130,10 @@ PLATFORM="$OS-$ARCH"
 VERSION=$(read_version "$ROOT_DIR")
 [ -n "$VERSION" ] || die "Could not read :version from $ROOT_DIR/common-harness.asd"
 SBCL_VERSION=$("$SBCL_PATH" --version 2>&1 | head -n 1)
+SBCL_ARCH=$(sbcl_runtime_arch "$SBCL_PATH")
+if [ -n "$SBCL_ARCH" ] && [ "$SBCL_ARCH" != "unknown" ] && [ "$SBCL_ARCH" != "$ARCH" ]; then
+  die "SBCL runtime architecture ($SBCL_ARCH) does not match target architecture ($ARCH); SBCL builds are native only. Use a matching SBCL or pass --arch $SBCL_ARCH."
+fi
 
 mkdir -p "$ROOT_DIR/build"
 CONFIG_FILE="$ROOT_DIR/build/platform.env"
@@ -141,6 +145,7 @@ CONFIG_FILE="$ROOT_DIR/build/platform.env"
   printf 'COMMON_HARNESS_PLATFORM=%s\n' "$(shell_quote "$PLATFORM")"
   printf 'COMMON_HARNESS_SBCL=%s\n' "$(shell_quote "$SBCL_PATH")"
   printf 'COMMON_HARNESS_SBCL_VERSION=%s\n' "$(shell_quote "$SBCL_VERSION")"
+  printf 'COMMON_HARNESS_SBCL_ARCH=%s\n' "$(shell_quote "$SBCL_ARCH")"
   printf 'COMMON_HARNESS_CURL=%s\n' "$(shell_quote "$CURL_PATH")"
   printf 'COMMON_HARNESS_RG=%s\n' "$(shell_quote "$RG_PATH")"
   printf 'COMMON_HARNESS_TIMEOUT=%s\n' "$(shell_quote "$TIMEOUT_PATH")"

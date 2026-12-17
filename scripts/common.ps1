@@ -219,3 +219,19 @@ function Read-PlatformEnv {
     }
     return $values
 }
+
+function Get-SbclRuntimeArch {
+    param([string]$SbclPath)
+    if (-not $SbclPath -or -not (Test-Path -LiteralPath $SbclPath)) { return "" }
+    $program = "(progn (write (cond ((member :arm64 *features*) 'arm64) ((member :aarch64 *features*) 'arm64) ((member :x86-64 *features*) 'x86-64) ((member :x86 *features*) 'x86) ((member :arm *features*) 'arm) ((member :ppc64 *features*) 'ppc64) ((member :riscv64 *features*) 'riscv64) (t 'unknown))) (terpri))"
+    try {
+        $output = & $SbclPath --noinform --non-interactive --eval $program 2>$null
+    } catch {
+        return ""
+    }
+    $lines = @($output | Where-Object { $_ -is [string] -and $_.Trim() -ne "" })
+    if ($lines.Count -eq 0) { return "" }
+    $raw = ([string]$lines[$lines.Count - 1]).Trim()
+    if (-not $raw) { return "" }
+    return (Normalize-Arch $raw)
+}
