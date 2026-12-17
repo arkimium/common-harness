@@ -139,6 +139,310 @@
                     :message (format nil "GET ~A returned invalid JSON: ~A"
                                      url condition)))))))))
 
+(defun http-get-text (url headers &key (idle-timeout 30) (max-time 60)
+                                     (max-bytes 2000000))
+  "GET URL with HEADERS and return the response body text."
+  (let* ((arguments
+           (list "--silent"
+                 "--show-error"
+                 "--fail-with-body"
+                 "--location"
+                 "--compressed"
+                 "--connect-timeout" "10"
+                 "--max-time" (format nil "~D" max-time)
+                 "--speed-limit" "1"
+                 "--speed-time" (format nil "~D" (max 1 idle-timeout))
+                 "--request" "GET"
+                 "--url" url
+                 "--write-out"
+                 (format nil "~C~A%{http_code}~C"
+                         #\Newline +http-status-marker+ #\Newline)
+                 "--config" "-"))
+         (process
+           (handler-case
+               (uiop:launch-program (cons (curl-program) arguments)
+                                    :input :stream
+                                    :output :stream
+                                    :error-output :output
+                                    :external-format '(:utf-8 :replacement #\?))
+             (error (condition)
+               (error 'provider-error
+                      :message (format nil "Cannot start curl: ~A" condition)))))
+         (input-stream (uiop:process-info-input process))
+         (output-stream (uiop:process-info-output process))
+         (body (make-string-output-stream))
+         (total 0)
+         (too-large nil)
+         (status nil)
+         (failure nil)
+         (exit-code nil))
+    (register-active-subprocess process)
+    (unwind-protect
+         (handler-case
+             (progn
+               (write-string (curl-config-text headers) input-stream)
+               (finish-output input-stream)
+               (close input-stream)
+               (loop for line = (read-line output-stream nil :eof)
+                     until (eq line :eof)
+                     do (when (and (plusp (length line))
+                                   (char= (char line (1- (length line))) #\Return))
+                          (setf line (subseq line 0 (1- (length line)))))
+                        (cond
+                          ((string-prefix-p +http-status-marker+ line)
+                           (setf status
+                                 (parse-integer
+                                  (subseq line (length +http-status-marker+))
+                                  :junk-allowed t)))
+                          ((>= total max-bytes)
+                           (setf too-large t)
+                           (ignore-errors (uiop:terminate-process process :urgent t)))
+                          (t
+                           (incf total (1+ (length line)))
+                           (write-string line body)
+                           (write-char #\Newline body))))
+               (setf exit-code (uiop:wait-process process)))
+           (error (condition)
+             (setf failure condition)))
+      (ignore-errors (close input-stream))
+      (unless exit-code
+        (ignore-errors (uiop:terminate-process process :urgent t))
+        (ignore-errors (setf exit-code (uiop:wait-process process))))
+      (ignore-errors (close output-stream))
+      (unregister-active-subprocess))
+    (check-turn-interrupt)
+    (when failure
+      (error failure))
+    (let ((raw (get-output-stream-string body)))
+      (cond
+        ((or (null status) (not (<= 200 status 299)))
+         (error 'provider-error
+                :message (format nil "HTTP ~A from ~A (~A): ~A"
+                                 (or status "?")
+                                 url
+                                 (if exit-code
+                                     (format nil "curl exit ~D" exit-code)
+                                     "no status")
+                                 (http-error-body-message raw))))
+        ((and exit-code (not (member exit-code '(0 22))))
+         (error 'provider-error
+                :message (format nil "curl failed with exit ~D for ~A: ~A"
+                                 exit-code url (http-error-body-message raw))))
+        (t raw)))))
+
+(defun post-json-value (url body headers &key (idle-timeout 120))
+  "POST JSON BODY and return the decoded JSON response value."
+  (let ((result nil)
+        (received nil))
+    (post-json-stream
+     url body headers
+     (lambda (value)
+       (unless received
+         (setf result value
+               received t)))
+     :idle-timeout idle-timeout)
+    result))
+
+(defun curl-form-file-value (path)
+  (let ((native (uiop:native-namestring path)))
+    (if (find-if (lambda (character)
+                   (member character '(#\, #\; #\' #\" #\Newline #\Return)))
+                 native)
+        (format nil "\"~A\"" (string-replace-all native "\"" "\\\""))
+        native)))
+
+(defun post-multipart-json (url fields files headers &key (idle-timeout 120))
+  "POST multipart/form-data (FIELDS alist, FILES alist of name . path) and
+return the decoded JSON response."
+  (let* ((form-arguments
+           (append
+            (loop for (name . value) in fields
+                  append (list "--form-string" (format nil "~A=~A" name value)))
+            (loop for (name . path) in files
+                  append (list "--form"
+                               (format nil "~A=@~A" name
+                                       (curl-form-file-value path))))))
+         (arguments
+           (append
+            (list "--silent"
+                  "--show-error"
+                  "--fail-with-body"
+                  "--connect-timeout" "20"
+                  "--max-time" "900"
+                  "--speed-limit" "1"
+                  "--speed-time" (format nil "~D" (max 1 idle-timeout))
+                  "--request" "POST"
+                  "--url" url)
+            form-arguments
+            (list "--write-out"
+                  (format nil "~C~A%{http_code}~C"
+                          #\Newline +http-status-marker+ #\Newline)
+                  "--config" "-")))
+         (process
+           (handler-case
+               (uiop:launch-program (cons (curl-program) arguments)
+                                    :input :stream
+                                    :output :stream
+                                    :error-output :output
+                                    :external-format '(:utf-8 :replacement #\?))
+             (error (condition)
+               (error 'provider-error
+                      :message (format nil "Cannot start curl: ~A" condition)))))
+         (input-stream (uiop:process-info-input process))
+         (output-stream (uiop:process-info-output process))
+         (body-lines '())
+         (status nil)
+         (failure nil)
+         (exit-code nil))
+    (register-active-subprocess process)
+    (unwind-protect
+         (handler-case
+             (progn
+               (write-string (curl-config-text headers) input-stream)
+               (finish-output input-stream)
+               (close input-stream)
+               (loop for line = (read-line output-stream nil :eof)
+                     until (eq line :eof)
+                     do (when (and (plusp (length line))
+                                   (char= (char line (1- (length line))) #\Return))
+                          (setf line (subseq line 0 (1- (length line)))))
+                        (cond
+                          ((string-prefix-p +http-status-marker+ line)
+                           (setf status
+                                 (parse-integer
+                                  (subseq line (length +http-status-marker+))
+                                  :junk-allowed t)))
+                          (t (push line body-lines))))
+               (setf exit-code (uiop:wait-process process)))
+           (error (condition)
+             (setf failure condition)))
+      (ignore-errors (close input-stream))
+      (unless exit-code
+        (ignore-errors (uiop:terminate-process process :urgent t))
+        (ignore-errors (setf exit-code (uiop:wait-process process))))
+      (ignore-errors (close output-stream))
+      (unregister-active-subprocess))
+    (check-turn-interrupt)
+    (when failure
+      (error failure))
+    (let ((raw (format nil "~{~A~^~%~}" (nreverse body-lines))))
+      (cond
+        ((or (null status) (not (<= 200 status 299)))
+         (error 'provider-error
+                :message (format nil "HTTP ~A from ~A (~A): ~A"
+                                 (or status "?") url
+                                 (if exit-code
+                                     (format nil "curl exit ~D" exit-code)
+                                     "no status")
+                                 (http-error-body-message raw))))
+        ((and exit-code (not (member exit-code '(0 22))))
+         (error 'provider-error
+                :message (format nil "curl failed with exit ~D for ~A: ~A"
+                                 exit-code url (http-error-body-message raw))))
+        (t
+         (handler-case
+             (parse-json (trim-string raw))
+           (json-error (condition)
+             (error 'provider-error
+                    :message (format nil "POST ~A returned invalid JSON: ~A"
+                                     url condition)))))))))
+
+(defun post-json-to-file (url body headers destination &key (idle-timeout 120))
+  "POST JSON BODY and write the binary response to DESTINATION."
+  (ensure-parent-directories destination)
+  (uiop:with-temporary-file (:pathname body-path
+                             :stream body-stream
+                             :prefix "common-harness-body-"
+                             :type "json")
+    (protect-file body-path)
+    (write-string body body-stream)
+    (finish-output body-stream)
+    (close body-stream)
+    (let* ((arguments
+             (list "--silent"
+                   "--show-error"
+                   "--fail-with-body"
+                   "--connect-timeout" "20"
+                   "--max-time" "900"
+                   "--speed-limit" "1"
+                   "--speed-time" (format nil "~D" (max 1 idle-timeout))
+                   "--request" "POST"
+                   "--url" url
+                   "--data-binary"
+                   (format nil "@~A" (uiop:native-namestring body-path))
+                   "--output" (uiop:native-namestring destination)
+                   "--write-out"
+                   (format nil "~C~A%{http_code}~C"
+                           #\Newline +http-status-marker+ #\Newline)
+                   "--config" "-"))
+           (process
+             (handler-case
+                 (uiop:launch-program (cons (curl-program) arguments)
+                                      :input :stream
+                                      :output :stream
+                                      :error-output :output
+                                      :external-format '(:utf-8 :replacement #\?))
+               (error (condition)
+                 (error 'provider-error
+                        :message (format nil "Cannot start curl: ~A" condition)))))
+           (input-stream (uiop:process-info-input process))
+           (output-stream (uiop:process-info-output process))
+           (output-lines '())
+           (status nil)
+           (exit-code nil))
+      (register-active-subprocess process)
+      (unwind-protect
+           (handler-case
+               (progn
+                 (write-string (curl-config-text headers) input-stream)
+                 (finish-output input-stream)
+                 (close input-stream)
+                 (loop for line = (read-line output-stream nil :eof)
+                       until (eq line :eof)
+                       do (when (and (plusp (length line))
+                                     (char= (char line (1- (length line))) #\Return))
+                            (setf line (subseq line 0 (1- (length line)))))
+                          (if (string-prefix-p +http-status-marker+ line)
+                              (setf status
+                                    (parse-integer
+                                     (subseq line (length +http-status-marker+))
+                                     :junk-allowed t))
+                              (push line output-lines)))
+                 (setf exit-code (uiop:wait-process process)))
+             (error () nil))
+        (ignore-errors (close input-stream))
+        (unless exit-code
+          (ignore-errors (uiop:terminate-process process :urgent t))
+          (ignore-errors (setf exit-code (uiop:wait-process process))))
+        (ignore-errors (close output-stream))
+        (unregister-active-subprocess))
+      (check-turn-interrupt)
+      (cond
+        ((or (null status) (not (<= 200 status 299)))
+         (let ((error-text
+                 (handler-case
+                     (if (and (probe-file destination)
+                              (< (with-open-file (stream destination
+                                                         :element-type '(unsigned-byte 8))
+                                   (file-length stream))
+                                 200000))
+                         (uiop:read-file-string destination :external-format :utf-8)
+                         (format nil "~{~A~^~%~}" (nreverse output-lines)))
+                   (error () ""))))
+           (ignore-errors (delete-file destination))
+           (error 'provider-error
+                  :message (format nil "HTTP ~A from ~A (~A): ~A"
+                                   (or status "?") url
+                                   (if exit-code
+                                       (format nil "curl exit ~D" exit-code)
+                                       "no status")
+                                   (http-error-body-message error-text)))))
+        ((and exit-code (not (member exit-code '(0 22))))
+         (ignore-errors (delete-file destination))
+         (error 'provider-error
+                :message (format nil "curl failed with exit ~D for ~A" exit-code url)))
+        (t destination)))))
+
 (defun post-json-stream (url body headers on-data &key (idle-timeout 120))
   "POST JSON and call ON-DATA with each decoded SSE JSON value. Curl's body
 file and config stdin keep the API key and prompt out of the process list."

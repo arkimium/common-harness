@@ -37,6 +37,9 @@
    (make-slash-command :name "thinking"
                        :usage "/thinking [low|high|max]"
                        :description "show or set thinking effort")
+   (make-slash-command :name "capabilities"
+                       :usage "/capabilities"
+                       :description "show model capabilities and enabled tools")
    (make-slash-command :name "context"
                        :usage "/context [TOKENS]"
                        :description "show or set context length")
@@ -45,7 +48,7 @@
                        :description "show or set permission mode")
    (make-slash-command :name "login"
                        :usage "/login [PROVIDER [API_KEY]]"
-                       :description "list providers or log in and choose a model")
+                       :description "list providers or log in, choose model, thinking, and speed")
    (make-slash-command :name "logout"
                        :usage "/logout [PROVIDER]"
                        :description "remove stored provider login")

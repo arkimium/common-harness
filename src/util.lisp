@@ -237,6 +237,220 @@ On Windows, ACL inheritance is left to the OS."
           when (stringp item)
             return item)))
 
+;;;; Text encoding helpers for tools and capabilities
+
+(defun url-encode (string)
+  (let ((octets
+          #+sbcl (sb-ext:string-to-octets (or string "") :external-format :utf-8)
+          #-sbcl (map '(vector (unsigned-byte 8))
+                      (lambda (character)
+                        (logand (char-code character) #xFF))
+                      (or string ""))))
+    (with-output-to-string (out)
+      (loop for byte across octets
+            for character = (code-char byte)
+            do (if (or (alphanumericp character)
+                       (member character '(#\- #\_ #\. #\~) :test #'char=))
+                   (write-char character out)
+                   (format out "%~2,'0X" byte))))))
+
+(defun url-decode (string)
+  (let ((bytes (make-array 0 :element-type '(unsigned-byte 8)
+                             :adjustable t :fill-pointer 0))
+        (index 0)
+        (length (length (or string ""))))
+    (flet ((hex-value (character)
+             (or (digit-char-p character 16) nil)))
+      (loop while (< index length)
+            for character = (char string index)
+            do (cond
+                 ((char= character #\%)
+                  (let ((high (and (< (+ index 2) length)
+                                   (hex-value (char string (1+ index)))))
+                        (low (and (< (+ index 2) length)
+                                  (hex-value (char string (+ index 2))))))
+                    (if (and high low)
+                        (progn
+                          (vector-push-extend (+ (* high 16) low) bytes)
+                          (incf index 3))
+                        (progn
+                          (vector-push-extend (char-code character) bytes)
+                          (incf index)))))
+                 ((char= character #\+)
+                  (vector-push-extend 32 bytes)
+                  (incf index))
+                 (t
+                  (let ((octets
+                          #+sbcl (sb-ext:string-to-octets
+                                  (string character) :external-format :utf-8)
+                          #-sbcl (vector (logand (char-code character) #xFF))))
+                    (loop for byte across octets
+                          do (vector-push-extend byte bytes))
+                    (incf index))))))
+    #+sbcl (handler-case
+               (sb-ext:octets-to-string bytes :external-format :utf-8)
+             (error () (map 'string #'code-char bytes)))
+    #-sbcl (map 'string #'code-char bytes)))
+
+(defun html-unescape (string)
+  (let ((text (or string ""))
+        (length (length (or string ""))))
+    (with-output-to-string (out)
+      (loop with index = 0
+            while (< index length)
+            for character = (char text index)
+            do (if (char= character #\&)
+                   (let* ((semicolon (position #\; text :start (1+ index)
+                                                     :end (min length (+ index 12)))))
+                     (if semicolon
+                         (let* ((entity (subseq text (1+ index) semicolon))
+                                (lower (string-downcase entity))
+                                (decoded
+                                  (cond
+                                    ((string= lower "amp") "&")
+                                    ((string= lower "lt") "<")
+                                    ((string= lower "gt") ">")
+                                    ((string= lower "quot") "\"")
+                                    ((or (string= lower "apos") (string= lower "#39")) "'")
+                                    ((string= lower "nbsp") " ")
+                                    ((string= lower "mdash") "—")
+                                    ((string= lower "ndash") "–")
+                                    ((string= lower "hellip") "…")
+                                    ((string= lower "lsquo") "‘")
+                                    ((string= lower "rsquo") "’")
+                                    ((string= lower "ldquo") "“")
+                                    ((string= lower "rdquo") "”")
+                                    ((string= lower "copy") "©")
+                                    ((and (> (length lower) 1)
+                                          (char= (char lower 0) #\#))
+                                     (let* ((hex-p (and (> (length lower) 2)
+                                                        (member (char lower 1) '(#\x #\X))))
+                                            (digits (subseq lower (if hex-p 2 1)))
+                                            (code (ignore-errors
+                                                    (parse-integer digits
+                                                                   :radix (if hex-p 16 10)))))
+                                       (and code (code-char code))))
+                                    (t nil))))
+                           (if decoded
+                               (progn
+                                 (write-string (if (characterp decoded)
+                                                   (string decoded)
+                                                   decoded)
+                                               out)
+                                 (setf index (1+ semicolon)))
+                               (progn
+                                 (write-char character out)
+                                 (incf index))))
+                         (progn
+                           (write-char character out)
+                           (incf index))))
+                   (progn
+                     (write-char character out)
+                     (incf index)))))))
+
+(defun html-to-text (html)
+  "Convert HTML to plain text: drop script/style, strip tags, keep block breaks."
+  (let ((text (or html ""))
+        (out (make-string-output-stream)))
+    (labels ((remove-element (source tag-name)
+               (let* ((lower (string-downcase source))
+                      (open (search (concat "<" tag-name) lower))
+                      (close (and open (search (concat "</" tag-name)
+                                               lower :start2 open))))
+                 (if (and open close)
+                     (let ((end (position #\> lower :start close)))
+                       (if end
+                           (remove-element
+                            (concat (subseq source 0 open)
+                                    (subseq source (1+ end)))
+                            tag-name)
+                           source))
+                     source))))
+      (setf text (remove-element (remove-element text "script") "style")))
+    (loop with index = 0
+          with length = (length text)
+          while (< index length)
+          for character = (char text index)
+          do (cond
+               ((char= character #\<)
+                (let ((end (position #\> text :start index)))
+                  (if (null end)
+                      (progn (write-char character out) (incf index))
+                      (let* ((tag (trim-string (subseq text (1+ index) end)))
+                             (lower (string-downcase tag))
+                             (closing (and (plusp (length lower))
+                                           (char= (char lower 0) #\/)))
+                             (name (if closing (subseq lower 1) lower))
+                             (space (position-if (lambda (c)
+                                                   (member c '(#\Space #\Tab #\Newline)))
+                                                 name))
+                             (name (if space (subseq name 0 space) name)))
+                        (when (or (string= name "br")
+                                  (string= name "hr")
+                                  (and closing
+                                       (member name
+                                               '("p" "div" "li" "tr" "section"
+                                                 "article" "header" "footer"
+                                                 "h1" "h2" "h3" "h4" "h5" "h6"
+                                                 "pre" "blockquote" "table")
+                                               :test #'string=)))
+                          (write-char #\Newline out))
+                        (setf index (1+ end))))))
+               (t
+                (write-char character out)
+                (incf index))))
+    (let ((lines (split-lines (html-unescape (get-output-stream-string out))))
+          (cleaned '()))
+      (dolist (line lines)
+        (let* ((spaces (with-output-to-string (line-out)
+                         (loop with previous-space = nil
+                               for character across (trim-string line)
+                               do (cond
+                                    ((member character '(#\Space #\Tab) :test #'char=)
+                                     (unless previous-space
+                                       (write-char #\Space line-out))
+                                     (setf previous-space t))
+                                    (t
+                                     (write-char character line-out)
+                                     (setf previous-space nil))))))
+               (trimmed (trim-string spaces)))
+          (unless (and (string-empty-p trimmed)
+                       (or (null cleaned)
+                           (string-empty-p (first cleaned))))
+            (push trimmed cleaned))))
+      (join-lines (nreverse cleaned)))))
+
+(defun base64-encode-bytes (bytes)
+  (let ((alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+        (length (length bytes)))
+    (with-output-to-string (out)
+      (loop for index from 0 below length by 3
+            for b0 = (aref bytes index)
+            for b1 = (if (< (+ index 1) length) (aref bytes (+ index 1)) 0)
+            for b2 = (if (< (+ index 2) length) (aref bytes (+ index 2)) 0)
+            do (let ((value (logior (ash b0 16) (ash b1 8) b2)))
+                 (write-char (char alphabet (logand (ash value -18) #x3F)) out)
+                 (write-char (char alphabet (logand (ash value -12) #x3F)) out)
+                 (write-char (if (< (+ index 1) length)
+                                 (char alphabet (logand (ash value -6) #x3F))
+                                 #\=)
+                             out)
+                 (write-char (if (< (+ index 2) length)
+                                 (char alphabet (logand value #x3F))
+                                 #\=)
+                             out))))))
+
+(defun read-binary-file (path)
+  (with-open-file (stream path :direction :input
+                          :element-type '(unsigned-byte 8))
+    (let* ((size (file-length stream))
+           (buffer (make-array size :element-type '(unsigned-byte 8))))
+      (read-sequence buffer stream)
+      buffer)))
+
+(defun base64-encode-file (path)
+  (base64-encode-bytes (read-binary-file path)))
+
 ;;;; Time
 
 (defun elapsed-seconds (start)

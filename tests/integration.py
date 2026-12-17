@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.2-patch3 - NASCENCE"
+RELEASE_NAME = "Common Harness v0.0.3 - NASCENSE-2"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -59,6 +59,7 @@ def run_harness(
     prompt: str | None,
     cwd: Path,
     env_remove: tuple[str, ...] = (),
+    env_add: dict[str, str] | None = None,
     stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     args = [
@@ -72,10 +73,13 @@ def run_harness(
     ]
     if prompt is not None:
         args.extend(["--prompt", prompt])
+    env = base_env(env_remove)
+    if env_add:
+        env.update(env_add)
     return subprocess.run(
         args,
         cwd=cwd,
-        env=base_env(env_remove),
+        env=env,
         input=stdin,
         text=True,
         capture_output=True,
@@ -784,14 +788,39 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         check("1. mock-openai" in decoded() and "2. mock-alt" in decoded(),
               "login shows indexed model choices")
         send(b"2\n")
+        thinking_shown = read_until(
+            lambda data: b"Select thinking level" in data
+            and b"low" in data and b"high" in data and b"max" in data,
+            timeout=5.0,
+        )
+        check(thinking_shown, "login prompts for thinking level",
+              decoded()[-800:])
+        send(b"3\n")
+        speed_shown = read_until(
+            lambda data: b"Select compute speed" in data
+            and b"standard" in data and b"fast" in data and b"ultrafast" in data,
+            timeout=5.0,
+        )
+        check(speed_shown, "login prompts for compute speed", decoded()[-800:])
+        send(b"2\n")
         selected = read_until(
             lambda data: b"Selected model mock-alt" in data
             and b"MODEL READY." in data
-            and b"openai/mock-alt" in data,
+            and "openai/mock-alt • max • fast".encode("utf-8") in data,
             timeout=5.0,
         )
-        check(selected, "interactive model index selection updates status",
+        check(selected, "interactive login selections update status",
               decoded()[-800:])
+        check("Thinking level: max." in decoded(),
+              "fullscreen login prints thinking selection")
+        check("Compute speed: fast." in decoded(),
+              "fullscreen login prints speed selection")
+        saved = json.loads(settings_path.read_text(encoding="utf-8"))
+        check(saved.get("model") == "mock-alt", "fullscreen login selected model persisted")
+        check(saved.get("agent", {}).get("thinking") == "max",
+              "fullscreen login thinking persisted", json.dumps(saved))
+        check(saved.get("fast_mode") is True and saved.get("ultrafast_mode") is False,
+              "fullscreen login compute speed persisted", json.dumps(saved))
         check("Fetching Model Index..." in decoded(),
               "fullscreen login prints fetching notice")
         check("MODEL READY." in decoded(),
@@ -848,6 +877,82 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
             os.waitpid(pid, 0)
         except OSError:
             pass
+
+
+def capability_tools_test(server: MockServer, root: Path) -> None:
+    print("\n-- Model capabilities: search, fetch, parsing, OCR, ASR, TTS --")
+    settings_path = root / "capability-settings.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(root / "capability-credentials.json")
+    document["sessions_dir"] = str(root / "capability-sessions")
+    write_settings(settings_path, document)
+    work = root / "capability-work"
+    work.mkdir()
+    (work / "sample.html").write_text(
+        "<html><body><p>HTML BODY TOKEN</p></body></html>", encoding="utf-8"
+    )
+    (work / "sample.png").write_bytes(b"PNGDATA")
+    (work / "sample.wav").write_bytes(b"WAVDATA")
+    server.clear()
+    script = (
+        "/capabilities\n"
+        "parse file\n"
+        "web fetch\n"
+        "web search\n"
+        "ocr image\n"
+        "transcribe audio\n"
+        "text to speech\n"
+        "/wq\n"
+    )
+    result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=work,
+        env_add={
+            "COMMON_HARNESS_SEARCH_URL": f"http://127.0.0.1:{server.port}/search",
+        },
+        stdin=script,
+    )
+    check(result.returncode == 0, "capability run exits zero", result.stderr)
+    check(
+        "capabilities: search, fetch, file-parse, ocr, asr, tts" in result.stdout,
+        "/capabilities lists model capabilities",
+        result.stdout[-1200:],
+    )
+    for marker in (
+        "PARSE_TOOL_OK", "FETCH_TOOL_OK", "SEARCH_TOOL_OK",
+        "OCR_TOOL_OK", "ASR_TOOL_OK", "TTS_TOOL_OK",
+    ):
+        check(marker in result.stdout, f"{marker} produced", result.stdout[-2000:])
+    check((work / "out.mp3").exists()
+          and (work / "out.mp3").read_bytes() == b"AUDIO_BYTES",
+          "TTS wrote audio bytes to requested path")
+    paths = [request["path"] for request in server.requests]
+    check(any(path.endswith("/audio/transcriptions") for path in paths),
+          "ASR endpoint called", str(paths))
+    check(any(path.endswith("/audio/speech") for path in paths),
+          "TTS endpoint called", str(paths))
+    check(any(isinstance(request["body"], dict)
+              and request["body"].get("stream") is False
+              for request in server.requests),
+          "OCR used non-streaming vision request")
+    tool_requests = [
+        request for request in server.requests
+        if isinstance(request["body"], dict)
+        and request["body"].get("stream") is not False
+        and "tools" in request["body"]
+    ]
+    if tool_requests:
+        names = [
+            entry.get("function", {}).get("name")
+            for entry in tool_requests[0]["body"].get("tools", [])
+        ]
+        for tool_name in ("web_search", "web_fetch", "parse_file",
+                          "ocr_image", "transcribe_audio", "text_to_speech"):
+            check(tool_name in names, f"{tool_name} advertised to capable model")
+    else:
+        check(False, "capability tool requests recorded")
 
 
 def auth_test(server: MockServer, root: Path) -> None:
@@ -1529,8 +1634,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
     }
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.2-patch4",
-        "name": "Common Harness v0.0.2-patch4 - NASCENCE",
+        "tag_name": "v0.0.4",
+        "name": "Common Harness v0.0.4 - NASCENSE-2",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1549,7 +1654,7 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               "update offer uses a popup window")
         session.send(b"y")
         downloading = session.read_until(
-            lambda data: b"Downloading Common Harness v0.0.2-patch4" in data,
+            lambda data: b"Downloading Common Harness v0.0.4" in data,
             timeout=10.0,
         )
         check(downloading, "agreed download starts automatically",
@@ -1560,14 +1665,14 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
         )
         check(progress, "download progress appears in fixed top line",
               session.text()[-1200:])
-        done_text = "Update v0.0.2-patch4 downloaded — run /update to apply"
+        done_text = "Update v0.0.4 downloaded — run /update to apply"
         done = session.read_until(
             lambda data: done_text.encode() in data, timeout=20.0
         )
         check(done, "download completion prompts /update",
               session.text()[-1200:])
         noticed = session.read_until(
-            lambda data: b"Update v0.0.2-patch4 downloaded. Run /update to apply." in data,
+            lambda data: b"Update v0.0.4 downloaded. Run /update to apply." in data,
             timeout=5.0,
         )
         check(noticed, "download completion notice shown", session.text()[-1200:])
@@ -1580,8 +1685,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.2-patch3",
-        "name": "Common Harness v0.0.2-patch3 - NASCENCE",
+        "tag_name": "v0.0.3",
+        "name": "Common Harness v0.0.3 - NASCENSE-2",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1632,6 +1737,7 @@ def main() -> int:
             restart_pty_test(server, root)
             auto_update_pty_test(server, root)
             fullscreen_tui_test(server, root)
+            capability_tools_test(server, root)
             auth_test(server, root)
             permissions_test(server, root)
             session_commands_test(server, root)

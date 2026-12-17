@@ -1,13 +1,14 @@
 # Common Harness
 
-**Common Harness v0.0.2-patch3 - NASCENCE** is a coding-agent harness written in Common
+**Common Harness v0.0.3 - NASCENSE-2** is a coding-agent harness written in Common
 Lisp. It provides a fullscreen terminal chat loop with live slash-command and
 option completion, streaming thought/tool transcripts, ESC interruption and F5
-retry, file/search/shell tools, built-in and custom agents, API-key login with
-indexed model selection, custom thinking and speed modes, context length
-control, auto compaction, session cost tracking, interactive settings and
-permission popups, skill and session management, self-update from GitHub, and
-OpenAI-compatible or Anthropic-native provider adapters.
+retry, file/search/shell tools, model-gated web search/fetch, document parsing
+and OCR, ASR/TTS tools, built-in and custom agents, API-key login with model,
+thinking-level, and compute-speed selection, context length control, auto
+compaction, session cost tracking, interactive settings and permission popups,
+skill and session management, self-update from GitHub, and OpenAI-compatible or
+Anthropic-native provider adapters.
 
 No Quicklisp dependency. The implementation uses SBCL, ASDF/UIOP, and `curl`.
 The JSON parser/encoder, SSE handling, and tool loop are in this repository.
@@ -16,6 +17,11 @@ The JSON parser/encoder, SSE handling, and tool loop are in this repository.
 
 - SBCL 2.x (tested with 2.6.11) on Linux, macOS, Windows, or a BSD
 - `curl` (streaming HTTP with TLS), available in `PATH`
+- Missing SBCL/curl are installed automatically by the config scripts and
+  `make build` using the host package manager (winget/scoop/Chocolatey on
+  Windows; apt-get/dnf/yum/pacman/zypper/apk/brew/pkg/pkg_add on POSIX).
+  Set `COMMON_HARNESS_NO_INSTALL_DEPS=1` or pass `--no-install-deps` to disable
+  automatic installation.
 - A shell for the `bash` tool: `/bin/sh` on Unix, `cmd.exe` (`COMSPEC`) on Windows
 - Optional: `ripgrep` (`rg`) for `grep`; Unix falls back to `grep`, Windows to `findstr`
 - Optional: GNU `timeout`/`gtimeout`; otherwise an internal SBCL watchdog enforces timeouts
@@ -46,7 +52,7 @@ Build the standalone executable release:
 ```sh
 make release
 ./dist/cm --version
-# Common Harness v0.0.2-patch3 - NASCENCE
+# Common Harness v0.0.3 - NASCENSE-2
 ```
 
 ### Cross-platform build, config, compile, and install scripts
@@ -74,9 +80,10 @@ Options and defaults:
 - `config.sh`/`config.ps1` accept `--prefix DIR` (or `-Prefix`), `--config-dir DIR`,
   `--sbcl PATH`, `--os OS` (or `-OS`), and `--arch ARCH` (or `-Arch`). OS and
   CPU architecture default to host detection (or `COMMON_HARNESS_OS` /
-  `COMMON_HARNESS_ARCH`). They verify SBCL and curl and write
-  `build/platform.env` (`COMMON_HARNESS_OS`, `COMMON_HARNESS_ARCH`,
-  `COMMON_HARNESS_PLATFORM`, tool paths, version).
+  `COMMON_HARNESS_ARCH`). They verify SBCL and curl, automatically run
+  `scripts/install-deps.sh`/`scripts/install-deps.ps1` when a dependency is
+  missing, and write `build/platform.env` (`COMMON_HARNESS_OS`,
+  `COMMON_HARNESS_ARCH`, `COMMON_HARNESS_PLATFORM`, tool paths, version).
 - `compile.sh`/`compile.ps1` run `scripts/compile.lisp`, which forces an ASDF
   compile of `common-harness` and reloads it.
 - `build.sh`/`build.ps1` compile, run `build.lisp` with
@@ -128,7 +135,7 @@ Provider selection and model can also come from `COMMON_HARNESS_PROVIDER`,
 Interactive sessions on a TTY open a fullscreen alternate-screen UI with
 clearly separated regions:
 
-- top header: `Common Harness v0.0.2-patch3 - NASCENCE · Workspace: {path}`;
+- top header: `Common Harness v0.0.3 - NASCENSE-2 · Workspace: {path}`;
 - a `skills: ...` line and `/help commands · Tab completes · Ctrl+E expand · quit` hint;
 - scrollable transcript with distinct bordered blocks for user messages,
   assistant prose, thinking blocks, tool/commands, shell output, notices,
@@ -140,6 +147,14 @@ clearly separated regions:
   ```text
   deepseek/deepseek-flash • high • fast                    1.5K/128K $0.005523
   ```
+  When the current provider is not logged in (no stored or environment key),
+  the left side hides all model information and shows
+  `not logged in • run /login to get started` instead.
+- The fullscreen frame adapts to the terminal window size, including live
+  resizes on POSIX terminals and Windows console windows.
+- On Windows, the console is switched to raw keyboard input and virtual
+  terminal output, so live slash/option/shell completion, arrow-key editing,
+  and popups work in the same TUI as POSIX terminals.
 
 The default built-in skill is `skill0`. Its instructions tell the model to
 introduce itself with:
@@ -189,7 +204,7 @@ Settings use general programming defaults: `theme=nascence`,
 Non-TTY/piped runs keep plain line output. The interactive banner in that mode is:
 
 ```text
-Common Harness v0.0.2-patch3 - NASCENCE
+Common Harness v0.0.3 - NASCENSE-2
 Workspace: /home/celinina/Projects/common-harness
 Model: deepseek/deepseek-v4-pro in expert with high thinking
 skills: skill0
@@ -272,7 +287,9 @@ Notes:
   keys only; providers that require OAuth can be configured as custom
   OpenAI-compatible/Anthropic-compatible endpoints when they expose a key.
 - All providers use streaming. The harness does not implement the OpenAI
-  Responses API, image/audio input, or Anthropic extended-thinking display.
+  Responses API or Anthropic extended-thinking display; image/audio workflows
+  are exposed through the model-gated OCR/ASR/TTS tools described under Model
+  capabilities.
 - `/provider` hides the model for API-key providers until they are logged in
   (or an environment key is present). Authorized providers show their current
   or default model.
@@ -289,8 +306,8 @@ API keys can come from the environment or from `/login`:
 
 ```text
 /login                         list providers and login status only (no models)
-/login openai                  prompt for the API key, fetch models, choose index
-/login openai sk-...           store the key, fetch models, choose index
+/login openai                  prompt for the API key, fetch models, choose model/thinking/speed
+/login openai sk-...           store the key, fetch models, choose model/thinking/speed
 /logout                        remove the stored login for the current provider
 /logout openai                 remove the stored login for a provider
 ```
@@ -301,7 +318,13 @@ API keys can come from the environment or from `/login`:
 a provider prints `Fetching Model Index...`, calls the provider's model-list
 endpoint, prints indexed models, and opens a popup model chooser in the
 fullscreen TUI (digits or Up/Down + Enter; Enter keeps the current model when
-listed). After a model is selected it prints `MODEL READY.`. Keyless local
+listed). After the model is chosen, `/login` opens a thinking-level chooser
+(`low`, `high`, `max`) and then a compute-speed chooser (`standard`, `fast`,
+`ultrafast`), persisting all three choices and updating the bottom status bar.
+After all selections it prints `MODEL READY.`. In non-fullscreen interactive
+terminals the same three selections are read as line prompts; piped/non-TTY
+scripts keep the current model when listed (or the first model otherwise) and
+keep the current thinking/speed, still printing `MODEL READY.`. Keyless local
 providers (`ollama`, `lm-studio`) skip the API key prompt and still fetch and
 choose models. If listing fails (for example, a local server is not running),
 login still succeeds with a warning and keeps the current model. `/model INDEX`
@@ -494,6 +517,15 @@ Supported override fields:
 - `model_pricing`: optional map of model ID to the same pricing object; takes
   precedence over `pricing` for that model.
 - `headers`: extra HTTP headers.
+- `capabilities`: optional provider-level capability array or `{ "search":
+  true, ... }` object added to every model offered by the provider (valid
+  names: `search`, `fetch`, `file-parse`, `ocr`, `asr`, `tts`).
+- `model_capabilities`: optional map of model ID to a capability array/object;
+  `"*"` applies to every model. Capabilities are merged with the built-in model
+  rules (see Model capabilities below).
+- `asr_model`, `tts_model`, `ocr_model`: optional model IDs used for audio
+  transcription, speech synthesis, and OCR requests; defaults are `whisper-1`,
+  `tts-1`, and the active model respectively.
 
 `temperature` is not a per-provider override; use `agent.temperature`.
 
@@ -507,6 +539,31 @@ estimated cost. Built-in providers have approximate default prices per 1M tokens
 for their default models; override them with `providers.<name>.pricing` or
 `providers.<name>.model_pricing`. Local Ollama/LM Studio default to `$0.000000`.
 Custom providers without pricing show `Cost: n/a`.
+
+## Model capabilities
+
+Capabilities are model-specific: only models that advertise a capability get
+the corresponding tool in the model request and system prompt.
+
+| Capability | Tool | Behavior |
+| --- | --- | --- |
+| `search` | `web_search` | Search the web (DuckDuckGo HTML endpoint by default, override with `COMMON_HARNESS_SEARCH_URL`) and return numbered title/URL/snippet results. |
+| `fetch` | `web_fetch` | Fetch an HTTP(S) URL with curl and return extracted text (HTML converted to plain text). |
+| `file-parse` | `parse_file` | Extract text from text, HTML, XML, PDF (via `pdftotext` or built-in literal-string fallback), DOCX, XLSX, PPTX, EPUB, and RTF files. |
+| `ocr` | `ocr_image` | OCR images using the active model's vision request (OpenAI-compatible or Anthropic image blocks) or `tesseract` when installed. |
+| `asr` | `transcribe_audio` | Transcribe audio through the provider's `/audio/transcriptions` endpoint. |
+| `tts` | `text_to_speech` | Synthesize speech through the provider's `/audio/speech` endpoint and save the audio file. |
+
+Built-in rules map current multimodal/search models to their capabilities
+(for example Gemini, GPT-6/GPT-5/GPT-4o, Qwen, and MiniMax models get
+`search`, `fetch`, `file-parse`, `ocr`, `asr`, and `tts`; Claude, Kimi, GLM,
+Grok, and Big Pickle get `search`, `fetch`, `file-parse`, and `ocr`; DeepSeek
+and GPT-OSS get `search`, `fetch`, and `file-parse`; Gemma/Llama get
+`file-parse`). Override or extend them per provider with `capabilities` and
+`model_capabilities` in settings. `/capabilities` shows the active model's
+capabilities and enabled tools. Harness warnings (including truncation and
+capability errors) are shown in the TUI only and are never injected into the
+model's conversation context.
 
 ## Thinking
 
@@ -705,10 +762,16 @@ transcript only; it does not switch providers or agents. Enable
 | `glob` | Relative path glob supporting `*`, `?`, and `**`; skips `.git`, `.hg`, `.svn`. |
 | `grep` | Search with a regular expression; uses `rg` when available, otherwise `grep -E`. |
 | `skill` | Load a skill's full instructions by name. |
+| `web_search` | Enabled by the `search` model capability. Search the web and return result titles, URLs, and snippets. |
+| `web_fetch` | Enabled by the `fetch` model capability. Fetch an HTTP(S) URL and return extracted text. |
+| `parse_file` | Enabled by the `file-parse` capability. Extract text from text, HTML, XML, PDF, DOCX, XLSX, PPTX, EPUB, and RTF files. |
+| `ocr_image` | Enabled by the `ocr` capability. OCR an image using the model's vision request or `tesseract`. |
+| `transcribe_audio` | Enabled by the `asr` capability. Transcribe audio through the provider's audio endpoint. |
+| `text_to_speech` | Enabled by the `tts` capability. Synthesize speech and save the audio file. |
 
-Tool output is capped, and the model is told when output was truncated. Tool
-errors (including permission denials) are returned to the model as text instead
-of terminating the session.
+Tool output is capped; harness truncation warnings are shown in the TUI only
+and are not included in the model's context. Tool errors (including permission
+denials) are returned to the model as text instead of terminating the session.
 
 ## CLI options
 
@@ -739,6 +802,7 @@ sent literally with one slash removed.
 | --- | --- |
 | `/help` | Show commands |
 | `/settings [show\|set KEY VALUE]` | Interactive settings popup (TUI) or show/change settings |
+| `/capabilities` | Show the active model's capabilities and enabled tools |
 | `/provider [NAME]` | Show providers (models hidden until login) or switch provider |
 | `/model [ID\|INDEX]` | Show/choose a fetched model index or set any model ID |
 | `/switch [AGENT]` | Show/switch the built-in agent |
@@ -746,7 +810,7 @@ sent literally with one slash removed.
 | `/thinking [low\|high\|max]` | Show/set thinking effort |
 | `/context [TOKENS]` | Show/set context length |
 | `/permissions [allow\|ask\|readonly]` | Show/set permission mode |
-| `/login [PROVIDER [API_KEY]]` | List login status, or log in, fetch models, and open model chooser (`Fetching Model Index...` → `MODEL READY.`) |
+| `/login [PROVIDER [API_KEY]]` | List login status, or log in, fetch models, and choose model, thinking level, and compute speed (`Fetching Model Index...` → `MODEL READY.`) |
 | `/logout [PROVIDER]` | Remove stored login |
 | `/identity [user\|assistant LABEL]` | Show/set labels |
 | `/skills [reload\|add PATH\|remove NAME]` | Manage skills |
@@ -815,6 +879,7 @@ common-harness.asd    ASDF system definition
 src/package.lisp      package
 src/util.lisp         conditions, strings, paths, ANSI sanitization
 src/platform.lisp     OS/arch detection, config dirs, executable lookup, POSIX/PowerShell argv
+src/win32.lisp        Windows console raw input, UTF-16 output, terminal size, VT mode
 src/json.lisp          dependency-free JSON reader/writer
 src/commands.lisp     slash-command metadata, subcommands/options, completion helpers
 src/agents.lisp       built-in and custom agent profiles + tool allowlists
@@ -830,7 +895,9 @@ src/update.lisp       GitHub release check, binary/source self-update
 src/agent.lisp        system prompt, context trimming, permissions, tool loop
 src/main.lisp         CLI, REPL, slash commands
 scripts/common.sh     shared POSIX build helpers
-scripts/config.sh     host detection, dependency check, build/platform.env
+scripts/config.sh     host detection, dependency check/install, build/platform.env
+scripts/install-deps.sh   automatic POSIX dependency installation
+scripts/install-deps.ps1  automatic Windows dependency installation
 scripts/compile.sh    ASDF compile wrapper (calls scripts/compile.lisp)
 scripts/compile.lisp  forced ASDF compile/load driver
 scripts/build.sh      native build, release package, tar.gz
@@ -896,6 +963,8 @@ The integration test verifies:
 
 - streaming text and tool-call deltas, plus tool-result round-tripping;
 - custom thinking fields for OpenAI-compatible and Anthropic requests;
+- model capability gating plus mocked web search/fetch, document parsing, OCR,
+  ASR, and TTS tool round-trips;
 - built-in agent switching, case-insensitive slash commands, and `/wq` only;
 - Workspace/Model TUI lines and Common Harness release identity;
 - provider listing hiding models until login, model-list fetch and indexed selection;
@@ -916,7 +985,9 @@ The integration test verifies:
 - No OAuth login flows; API keys only.
 - No subagent delegation; built-in/custom agents are switchable primary profiles.
 - OpenAI Chat Completions and Anthropic Messages only; no Responses API.
-- No multimodal input.
+- Image/audio inputs are exposed through the model-gated `ocr_image`,
+  `transcribe_audio`, and `text_to_speech` tools and document parsing tools,
+  not as generic chat attachments.
 - Context compaction is coarse trimming (oldest full turns dropped using a
   rough character-based token estimate), not model summarization.
 - Thinking/tool expansion uses the same `Ctrl+E` toggle; with `hide_thinking`
@@ -937,9 +1008,9 @@ The integration test verifies:
 - Auto-compaction, prompt history, and terminal progress are functional in the
   TUI and non-interactive runs where applicable; progress OSC markers are only
   emitted in fullscreen raw mode.
-- Live character-by-character command completion requires a POSIX terminal
-  (`sb-posix` raw mode). Windows and canonical-mode terminals fall back to
-  line input without live completion.
+- Live character-by-character command completion uses `sb-posix` raw mode on
+  POSIX and Win32 console raw input on Windows; non-console or canonical-mode
+  streams fall back to line input.
 - Built-in cost rates are approximations; verify against your provider or set
   explicit `pricing`/`model_pricing`.
 - Model listing depends on each provider's `/models` endpoint; providers that
@@ -950,8 +1021,9 @@ The integration test verifies:
   thread otherwise; if SBCL was built without thread support and no timeout
   binary exists, commands run unbounded.
 - `/login` input is not hidden from terminal echo.
-- Windows support uses `cmd.exe` for the `bash` tool and `findstr` as the grep
-  fallback when `rg` is absent; `rg` is recommended on Windows.
+- Windows support uses Win32 console APIs for the fullscreen TUI (raw input,
+  completion, UTF-16 output, VT processing) and `cmd.exe`/PowerShell for the
+  `bash` tool, with `findstr` as the grep fallback when `rg` is absent.
 - `chmod 0600` protections are Unix-only; Windows relies on inherited ACLs.
 - PowerShell scripts mirror the POSIX workflow but are not exercised by the
   Linux test suite.

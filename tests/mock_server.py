@@ -33,6 +33,26 @@ def latest_user_text(body: dict[str, Any], anthropic: bool) -> str:
     return ""
 
 
+def tool_result_response_text(result: str) -> str:
+    if "SAFE_SHELL_OK" in result:
+        return "Tool finished. SHELL_OK ✓"
+    if "SECRET_SKILL_TOKEN" in result:
+        return "SKILL_TOOL_OK ✓"
+    if "OCR RESULT TOKEN" in result:
+        return "Tool finished. OCR_TOOL_OK ✓"
+    if "ASR RESULT TOKEN" in result:
+        return "Tool finished. ASR_TOOL_OK ✓"
+    if "mp3 audio" in result:
+        return "Tool finished. TTS_TOOL_OK ✓"
+    if "Page Title" in result or "Hello fetch" in result:
+        return "Tool finished. FETCH_TOOL_OK ✓"
+    if "Result One" in result:
+        return "Tool finished. SEARCH_TOOL_OK ✓"
+    if "HTML BODY TOKEN" in result:
+        return "Tool finished. PARSE_TOOL_OK ✓"
+    return "Tool finished. FILE_OK ✓"
+
+
 def tool_result_text(body: dict[str, Any], anthropic: bool) -> str | None:
     messages = body.get("messages") or []
     if not messages:
@@ -107,11 +127,62 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if self.path.startswith("/page"):
+            self._send_raw(
+                200,
+                b"<html><body><h1>Page Title</h1>"
+                b"<p>Hello fetch &amp; text</p></body></html>",
+                "text/html",
+            )
+            return
+        if self.path.startswith("/search"):
+            self._send(
+                200,
+                {
+                    "results": [
+                        {
+                            "title": "Result One",
+                            "url": "https://example.test/one",
+                            "snippet": "First mock result",
+                        }
+                    ]
+                },
+            )
+            return
         self._send(404, {"error": {"message": "not found"}})
+
+    def _send_raw(self, status: int, data: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length)
+        if self.path.endswith("/audio/transcriptions"):
+            with self.server.state.lock:  # type: ignore[attr-defined]
+                self.server.state.requests.append(  # type: ignore[attr-defined]
+                    {
+                        "path": self.path,
+                        "body": {"raw": raw.decode("utf-8", "ignore")},
+                        "authorization": bool(self.headers.get("Authorization")),
+                    }
+                )
+            self._send(200, {"text": "ASR RESULT TOKEN"})
+            return
+        if self.path.endswith("/audio/speech"):
+            with self.server.state.lock:  # type: ignore[attr-defined]
+                self.server.state.requests.append(  # type: ignore[attr-defined]
+                    {
+                        "path": self.path,
+                        "body": {"raw": raw.decode("utf-8", "ignore")},
+                        "authorization": bool(self.headers.get("Authorization")),
+                    }
+                )
+            self._send_raw(200, b"AUDIO_BYTES", "audio/mpeg")
+            return
         try:
             body = json.loads(raw or b"{}")
         except json.JSONDecodeError:
@@ -131,9 +202,34 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         if self.path.endswith("/chat/completions"):
-            self._openai(body)
+            if body.get("stream") is False:
+                self._send(
+                    200,
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "OCR RESULT TOKEN",
+                                }
+                            }
+                        ]
+                    },
+                )
+            else:
+                self._openai(body)
         elif self.path.endswith("/messages"):
-            self._anthropic(body)
+            if body.get("stream") is False:
+                self._send(
+                    200,
+                    {
+                        "content": [
+                            {"type": "text", "text": "OCR RESULT TOKEN"}
+                        ]
+                    },
+                )
+            else:
+                self._anthropic(body)
         else:
             self._send(404, {"error": {"message": "unknown endpoint"}})
 
@@ -169,6 +265,23 @@ class Handler(BaseHTTPRequestHandler):
             return "bash", {"command": "echo SAFE_SHELL_OK"}
         if "sensitive shell" in lower:
             return "bash", {"command": "rm -f protected.txt"}
+        if "parse file" in lower:
+            return "parse_file", {"path": "sample.html"}
+        if "web fetch" in lower:
+            port = self.server.server_address[1]  # type: ignore[attr-defined]
+            return "web_fetch", {"url": f"http://127.0.0.1:{port}/page"}
+        if "web search" in lower:
+            return "web_search", {"query": "capability query", "limit": 3}
+        if "ocr image" in lower:
+            return "ocr_image", {"path": "sample.png"}
+        if "transcribe audio" in lower:
+            return "transcribe_audio", {"path": "sample.wav"}
+        if "text to speech" in lower:
+            return "text_to_speech", {
+                "text": "hello",
+                "path": "out.mp3",
+                "format": "mp3",
+            }
         if "skill" in lower:
             return "skill", {"name": "demo"}
         return "write_file", {"path": TOOL_FILE, "content": FILE_BODY}
@@ -176,13 +289,7 @@ class Handler(BaseHTTPRequestHandler):
     def _openai(self, body: dict[str, Any]) -> None:
         result = tool_result_text(body, anthropic=False)
         if result is not None:
-            if "SAFE_SHELL_OK" in result:
-                text = "Tool finished. SHELL_OK ✓"
-            elif "SECRET_SKILL_TOKEN" in result:
-                text = "SKILL_TOOL_OK ✓"
-            else:
-                text = "Tool finished. FILE_OK ✓"
-            self._openai_text(text)
+            self._openai_text(tool_result_response_text(result))
             return
 
         text = latest_user_text(body, anthropic=False)
@@ -369,13 +476,7 @@ class Handler(BaseHTTPRequestHandler):
     def _anthropic(self, body: dict[str, Any]) -> None:
         result = tool_result_text(body, anthropic=True)
         if result is not None:
-            if "SAFE_SHELL_OK" in result:
-                text = "Tool finished. SHELL_OK ✓"
-            elif "SECRET_SKILL_TOKEN" in result:
-                text = "SKILL_TOOL_OK ✓"
-            else:
-                text = "Tool finished. FILE_OK ✓"
-            self._anthropic_text(text)
+            self._anthropic_text(tool_result_response_text(result))
             return
 
         text = latest_user_text(body, anthropic=True)

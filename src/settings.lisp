@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.2-patch3")
-(defparameter +release-name+ "Common Harness v0.0.2-patch3 - NASCENCE")
-(defparameter *user-agent* "common-harness/0.0.2-patch3")
+(defparameter +version+ "0.0.3")
+(defparameter +release-name+ "Common Harness v0.0.3 - NASCENSE-2")
+(defparameter *user-agent* "common-harness/0.0.3")
 
 ;;;; Provider catalog
 
@@ -23,7 +23,165 @@
   models
   input-cost
   output-cost
-  model-costs)
+  model-costs
+  capabilities
+  model-capabilities
+  asr-model
+  tts-model
+  ocr-model)
+
+;;;; Model capabilities (search & fetch, file parsing & OCR, ASR & TTS)
+
+(defparameter *capability-names* '("search" "fetch" "file-parse" "ocr" "asr" "tts"))
+
+(defun normalize-capability (value)
+  (let ((name (string-downcase (trim-string (format nil "~A" value)))))
+    (setf name (substitute #\- #\_ name))
+    (cond
+      ((member name '("search" "web-search" "web-search-tool") :test #'string=) "search")
+      ((member name '("fetch" "web-fetch" "web-fetch-tool" "url-fetch") :test #'string=) "fetch")
+      ((member name '("file-parse" "file-parsing" "parse-file" "parse" "file") :test #'string=) "file-parse")
+      ((member name '("ocr" "image-ocr") :test #'string=) "ocr")
+      ((member name '("asr" "speech-to-text" "transcribe" "transcription") :test #'string=) "asr")
+      ((member name '("tts" "text-to-speech" "speech" "synthesize") :test #'string=) "tts")
+      (t
+       (error 'settings-error
+              :message (format nil "Unknown model capability ~S. Valid capabilities: ~{~A~^, ~}."
+                               value *capability-names*))))))
+
+(defun capability-keyword (name)
+  (intern (string-upcase name) :keyword))
+
+(defun capability-keyword-name (keyword)
+  (string-downcase (symbol-name keyword)))
+
+(defun parse-capability-list (values label)
+  (let ((names '()))
+    (flet ((add (value)
+             (let ((normalized (normalize-capability value)))
+               (pushnew normalized names :test #'string=))))
+      (cond
+        ((null values) nil)
+        ((stringp values)
+         (dolist (part (split-string values #\,))
+           (let ((trimmed (trim-string part)))
+             (dolist (word (if (find #\Space trimmed)
+                               (remove "" (split-string trimmed #\Space)
+                                       :test #'string=)
+                               (list trimmed)))
+               (unless (string-empty-p word)
+                 (add word))))))
+        ((vectorp values)
+         (loop for item across values
+               do (unless (stringp item)
+                    (error 'settings-error
+                           :message (format nil "~A entries must be strings." label)))
+                  (add item)))
+        ((listp values)
+         (dolist (item values) (add item)))
+        (t
+         (error 'settings-error
+                :message (format nil "~A must be an array of capability names." label)))))
+    (mapcar #'capability-keyword (nreverse names))))
+
+(defun parse-capability-spec (value label)
+  (cond
+    ((or (null value) (eq value :false) (eq value :null)) nil)
+    ((eq value t) (mapcar #'capability-keyword *capability-names*))
+    ((stringp value)
+     (if (string-equal (trim-string value) "none")
+         nil
+         (parse-capability-list value label)))
+    ((vectorp value) (parse-capability-list value label))
+    ((hash-table-p value)
+     (let ((names '()))
+       (maphash
+        (lambda (name enabled)
+          (let ((normalized (normalize-capability name)))
+            (cond
+              ((eq enabled t) (pushnew normalized names :test #'string=))
+              ((or (eq enabled :false) (eq enabled :null) (null enabled)) nil)
+              (t (error 'settings-error
+                        :message (format nil "~A.~A must be true or false."
+                                         label name))))))
+        value)
+       (mapcar #'capability-keyword (nreverse names))))
+    (t
+     (error 'settings-error
+            :message (format nil "~A must be a capability array, object, string, or boolean." label)))))
+
+(defparameter *default-model-capability-rules*
+  ;; Model-name fragments mapped to capabilities. Providers that expose
+  ;; multimodal/search models get the corresponding tools when that model is
+  ;; active; every model can be overridden per provider in settings.
+  '(("gemini" :search :fetch :file-parse :ocr :asr :tts)
+    ("gpt-6" :search :fetch :file-parse :ocr :asr :tts)
+    ("gpt-5" :search :fetch :file-parse :ocr :asr :tts)
+    ("gpt-4o" :search :fetch :file-parse :ocr :asr :tts)
+    ("gpt-4.1" :search :fetch :file-parse :ocr :asr :tts)
+    ("qwen" :search :fetch :file-parse :ocr :asr :tts)
+    ("minimax" :search :fetch :file-parse :ocr :asr :tts)
+    ("m4" :search :fetch :file-parse :ocr :asr :tts)
+    ("claude" :search :fetch :file-parse :ocr)
+    ("kimi" :search :fetch :file-parse :ocr)
+    ("glm" :search :fetch :file-parse :ocr)
+    ("grok" :search :fetch :file-parse :ocr)
+    ("big-pickle" :search :fetch :file-parse :ocr)
+    ("deepseek" :search :fetch :file-parse)
+    ("gpt-oss" :search :fetch :file-parse)
+    ("gemma" :file-parse)
+    ("llama" :file-parse)))
+
+(defun default-model-capabilities (provider-name model)
+  (let* ((provider (string-downcase (or provider-name "")))
+         (model-id (string-downcase (or model "")))
+         (matched
+           (loop for rule in *default-model-capability-rules*
+                 for fragment = (first rule)
+                 when (search fragment model-id)
+                   return (rest rule))))
+    (or matched
+        (cond
+          ((member provider '("openai" "google" "qwen" "minimax" "vercel") :test #'string=)
+           '(:search :fetch :file-parse :ocr :asr :tts))
+          ((member provider '("claude" "kimi" "kimi-cn" "zai" "xai" "github" "opencode" "openrouter")
+                   :test #'string=)
+           '(:search :fetch :file-parse :ocr))
+          ((member provider '("deepseek" "huggingface" "nvidia") :test #'string=)
+           '(:search :fetch :file-parse))
+          (t nil)))))
+
+(defun model-capabilities (provider &optional model)
+  "Return the deduplicated capability keyword list for PROVIDER and MODEL."
+  (let* ((provider-object (and (typep provider 'provider) provider))
+         (provider-name (if provider-object
+                            (provider-name provider-object)
+                            (format nil "~A" provider)))
+         (model-id (or model
+                       (and provider-object (provider-default-model provider-object))
+                       ""))
+         (base (default-model-capabilities provider-name model-id))
+         (provider-caps (and provider-object (provider-capabilities provider-object)))
+         (wildcard (and provider-object
+                        (cdr (assoc "*" (provider-model-capabilities provider-object)
+                                    :test #'string=))))
+         (model-caps (and provider-object
+                          (cdr (assoc model-id
+                                      (provider-model-capabilities provider-object)
+                                      :test #'string=)))))
+    (remove-duplicates (append base provider-caps wildcard model-caps)
+                       :test #'eq)))
+
+(defun settings-model-capabilities (settings)
+  (model-capabilities (settings-provider settings)
+                      (settings-model settings)))
+
+(defun model-capability-p (settings capability)
+  (let ((keyword (if (keywordp capability)
+                     capability
+                     (capability-keyword (normalize-capability capability)))))
+    (not (null (member keyword (settings-model-capabilities settings)
+                       :test #'eq)))))
 
 (defparameter *default-provider-pricing*
   ;; Approximate USD prices per 1M tokens for each provider's default model.
@@ -246,7 +404,12 @@
    :models (copy-list (provider-models provider))
    :input-cost (provider-input-cost provider)
    :output-cost (provider-output-cost provider)
-   :model-costs (copy-tree (provider-model-costs provider))))
+   :model-costs (copy-tree (provider-model-costs provider))
+   :capabilities (copy-list (provider-capabilities provider))
+   :model-capabilities (copy-tree (provider-model-capabilities provider))
+   :asr-model (provider-asr-model provider)
+   :tts-model (provider-tts-model provider)
+   :ocr-model (provider-ocr-model provider)))
 
 (defun provider-api-key (provider)
   (or (provider-credential-key provider)
@@ -406,6 +569,55 @@
                                     (pricing-pair (gethash model model-pricing)
                                                   (format nil "model_pricing.~A" model))))))
           (setf (provider-model-costs provider) entries)))))
+  (let ((capabilities (jget override "capabilities" :common-harness-missing)))
+    (cond
+      ((eq capabilities :common-harness-missing))
+      ((eq capabilities :null)
+       (setf (provider-capabilities provider) nil))
+      (t
+       (setf (provider-capabilities provider)
+             (parse-capability-spec capabilities
+                                    (format nil "providers.~A.capabilities"
+                                            (provider-name provider)))))))
+  (let ((model-capabilities (jget override "model_capabilities" :common-harness-missing)))
+    (cond
+      ((eq model-capabilities :common-harness-missing))
+      ((eq model-capabilities :null)
+       (setf (provider-model-capabilities provider) nil))
+      ((hash-table-p model-capabilities)
+       (setf (provider-model-capabilities provider)
+             (loop for model-id being the hash-keys of model-capabilities
+                   collect (cons model-id
+                                 (parse-capability-spec
+                                  (gethash model-id model-capabilities)
+                                  (format nil "providers.~A.model_capabilities.~A"
+                                          (provider-name provider) model-id))))))
+      (t
+       (error 'settings-error
+              :message (format nil "providers.~A.model_capabilities must be an object."
+                               (provider-name provider))))))
+  (dolist (key '("asr_model" "tts_model" "ocr_model"))
+    (let ((value (jget override key :common-harness-missing)))
+      (cond
+        ((eq value :common-harness-missing))
+        ((eq value :null)
+         (cond
+           ((string= key "asr_model") (setf (provider-asr-model provider) nil))
+           ((string= key "tts_model") (setf (provider-tts-model provider) nil))
+           ((string= key "ocr_model") (setf (provider-ocr-model provider) nil))))
+        ((stringp value)
+         (when (string-empty-p value)
+           (error 'settings-error
+                  :message (format nil "providers.~A.~A cannot be empty."
+                                   (provider-name provider) key)))
+         (cond
+           ((string= key "asr_model") (setf (provider-asr-model provider) value))
+           ((string= key "tts_model") (setf (provider-tts-model provider) value))
+           ((string= key "ocr_model") (setf (provider-ocr-model provider) value))))
+        (t
+         (error 'settings-error
+                :message (format nil "providers.~A.~A must be a string."
+                                 (provider-name provider) key))))))
   (let ((headers (jget override "headers")))
     (when headers
       (unless (hash-table-p headers)
@@ -1084,6 +1296,26 @@
     ((settings-ultrafast-mode settings) "ultrafast")
     ((settings-fast-mode settings) "fast")
     (t "standard")))
+
+(defun normalize-speed (value)
+  (let ((normalized (string-downcase (trim-string (or value "")))))
+    (unless (member normalized '("standard" "fast" "ultrafast") :test #'string=)
+      (error 'settings-error
+             :message (format nil "Compute speed must be standard, fast, or ultrafast (got ~S)." value)))
+    normalized))
+
+(defun set-settings-speed (settings speed)
+  "Set compute speed (standard, fast, ultrafast) and persist fast/ultrafast flags."
+  (let ((normalized (normalize-speed speed))
+        (raw (settings-raw settings)))
+    (setf (settings-fast-mode settings)
+          (not (string= normalized "standard"))
+          (settings-ultrafast-mode settings)
+          (string= normalized "ultrafast"))
+    (setf (gethash "fast_mode" raw) (boolean-raw-value (settings-fast-mode settings))
+          (gethash "ultrafast_mode" raw) (boolean-raw-value (settings-ultrafast-mode settings)))
+    (persist-settings settings)
+    normalized))
 
 (defun parse-setting-boolean (value)
   (if (or (eq value t) (eq value :false) (null value) (eq value :null))

@@ -339,7 +339,7 @@ SECRET_SKILL_TOKEN
         (run-tool "skill" (jobj "name" "good-skill") context)
       (ok success "skill tool succeeds")
       (ok (search "SECRET_SKILL_TOKEN" message) "skill tool returns body"))
-    (multiple-value-bind (message success)
+    (multiple-value-bind (message success warning)
         (run-tool "bash"
                   (jobj "command"
                         (if (windows-p)
@@ -347,7 +347,9 @@ SECRET_SKILL_TOKEN
                             "i=0; while [ $i -lt 2000 ]; do printf x; i=$((i+1)); done"))
                   context)
       (ok success "large output command succeeds")
-      (ok (search "truncated" message) "large output truncated")
+      (ok (not (search "truncated" message))
+          "harness truncation warning stays out of model context")
+      (ok warning "harness truncation warning available to UI")
       (ok (< (length message) 1400) "truncation respects configured limit"))))
 
 (defun commands-tests (root)
@@ -415,6 +417,8 @@ SECRET_SKILL_TOKEN
       "update command registered")
   (ok (find "restart" *slash-commands* :key #'slash-command-name :test #'string=)
       "restart command registered")
+  (ok (find "capabilities" *slash-commands* :key #'slash-command-name :test #'string=)
+      "capabilities command registered")
   (ok (find "clean" *slash-commands* :key #'slash-command-name :test #'string=)
       "clean command registered")
   (ok (find "clear" *slash-commands* :key #'slash-command-name :test #'string=)
@@ -1053,6 +1057,124 @@ SECRET_SKILL_TOKEN
       (ui-scroll-conversation scroll-ui -1000)
       (check-equal 0 (ui-scroll-offset scroll-ui) "conversation scroll resets to bottom"))))
 
+(defun capability-tests (root)
+  (format t "~%-- Model capabilities, parsing, and status --~%")
+  (check-equal '(:search :fetch :file-parse :ocr :asr :tts)
+               (model-capabilities "google" "gemini-3.6-flash")
+               "Gemini default capabilities")
+  (check-equal '(:search :fetch :file-parse :ocr)
+               (model-capabilities "claude" "claude-sonnet-5")
+               "Claude default capabilities")
+  (check-equal '(:search :fetch :file-parse)
+               (model-capabilities "deepseek" "deepseek-v4-pro")
+               "DeepSeek default capabilities")
+  (ok (null (model-capabilities "ollama" "local-model"))
+      "unmapped local model has no special capabilities")
+  (check-equal "a%20b%26c" (url-encode "a b&c") "url encoding")
+  (check-equal "a b&c" (url-decode "a%20b%26c") "url decoding")
+  (check-equal "aGk="
+               (with-output-to-string (out)
+                 (let ((bytes (vector 104 105)))
+                   (write-string (base64-encode-bytes bytes) out)))
+               "base64 encoding")
+  (let ((text (html-to-text
+               "<html><body><script>x</script><h1>Hi &amp; bye</h1><p>Bold <b>text</b></p></body></html>")))
+    (ok (and (search "Hi & bye" text) (search "Bold text" text))
+        "HTML converted to text")
+    (ok (not (search "script" text)) "script content removed"))
+  (ok (search "XML TOKEN"
+              (xml-to-text "<w:p><w:r><w:t>XML TOKEN</w:t></w:r></w:p>"))
+      "XML text extraction")
+  (let* ((custom-path (merge-pathnames "capability-settings.json" root))
+         (raw (jobj
+               "provider" "custom"
+               "providers"
+               (jobj "custom"
+                     (jobj "base_url" "http://127.0.0.1:9/v1"
+                           "model" "base-model"
+                           "api_key_required" :false
+                           "capabilities" (jarr "search" "asr")
+                           "model_capabilities"
+                           (jobj "extra-model" (jarr "ocr" "tts")
+                                 "*" (jarr "fetch")))))))
+    (write-json-file custom-path raw)
+    (let* ((settings (load-settings :settings-path custom-path))
+           (provider (settings-provider settings)))
+      (check-equal '(:search :asr :fetch)
+                   (model-capabilities provider "base-model")
+                   "provider wildcard capabilities merge")
+      (check-equal '(:search :asr :fetch :ocr :tts)
+                   (model-capabilities provider "extra-model")
+                   "model-specific capability overrides merge")
+      (let ((names (mapcar #'tool-name (active-tools settings))))
+        (ok (and (find "web_search" names :test #'string=)
+                 (find "web_fetch" names :test #'string=)
+                 (find "transcribe_audio" names :test #'string=))
+            "capability tools enabled for capable model")
+        (ok (not (find "parse_file" names :test #'string=))
+            "unsupported capability tool stays hidden"))
+      (select-settings-model settings "extra-model")
+      (let ((names (mapcar #'tool-name (active-tools settings))))
+        (ok (and (find "ocr_image" names :test #'string=)
+                 (find "text_to_speech" names :test #'string=))
+            "model-specific capabilities enable OCR and TTS tools")
+        (ok (not (find "parse_file" names :test #'string=))
+            "model-specific list replaces missing file-parse capability"))
+      (check-equal "fast" (set-settings-speed settings "fast")
+                   "set speed fast")
+      (check-equal "fast" (settings-speed-label settings)
+                   "speed label fast")
+      (check-equal "ultrafast" (set-settings-speed settings "ultrafast")
+                   "set speed ultrafast")
+      (ok (settings-fast-mode settings) "ultrafast enables fast flag")
+      (check-equal "standard" (set-settings-speed settings "standard")
+                   "set speed standard")
+      (ok (not (settings-fast-mode settings)) "standard clears fast flag")
+      (let ((context (make-tool-context :settings settings :skills nil)))
+        (let ((txt (merge-pathnames "parse.txt" root))
+              (html (merge-pathnames "parse.html" root))
+              (pdf (merge-pathnames "parse.pdf" root)))
+          (write-text-file txt "PARSE TXT TOKEN")
+          (write-text-file html "<html><body><p>PARSE HTML TOKEN</p></body></html>")
+          (write-text-file
+           pdf (format nil "%PDF-1.4~%1 0 obj << /Length 40 >>~%stream~%BT (PARSE PDF TOKEN) Tj ET~%endstream~%endobj~%%%EOF~%"))
+          (multiple-value-bind (message success)
+              (run-tool "parse_file"
+                        (jobj "path" (uiop:native-namestring txt))
+                        context)
+            (ok (and success (search "PARSE TXT TOKEN" message))
+                "parse_file reads text"))
+          (multiple-value-bind (message success)
+              (run-tool "parse_file"
+                        (jobj "path" (uiop:native-namestring html))
+                        context)
+            (ok (and success (search "PARSE HTML TOKEN" message))
+                "parse_file extracts HTML"))
+          (multiple-value-bind (message success)
+              (run-tool "parse_file"
+                        (jobj "path" (uiop:native-namestring pdf))
+                        context)
+            (ok (and success (search "PARSE PDF TOKEN" message))
+                (format nil "parse_file extracts PDF: ~A" message)))))))
+  (let* ((locked-path (merge-pathnames "locked-settings.json" root))
+         (raw (jobj
+               "provider" "locked"
+               "providers"
+               (jobj "locked"
+                     (jobj "base_url" "http://127.0.0.1:9/v1"
+                           "model" "locked-model"
+                           "api_key_env" "LOCKED_KEY_NEVER_SET")))))
+    (write-json-file locked-path raw)
+    (let* ((settings (load-settings :settings-path locked-path))
+           (ui (make-ui settings)))
+      (setf (ui-context-used ui) 0
+            (ui-session-cost ui) 0.0d0)
+      (let ((line (ui-status-line ui)))
+        (ok (search "not logged in • run /login to get started" line)
+            "bottom bar shows logged-out hint")
+        (ok (not (search "locked/locked-model" line))
+            "bottom bar hides model info when logged out")))))
+
 (defun update-tests (root)
   (format t "~%-- Update and copyright --~%")
   (check-equal -1 (compare-versions "0.0.1" "0.0.2") "version compare older")
@@ -1072,8 +1194,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.2-patch3" :tag "v0.0.2-patch3"
-                    :name "Common Harness v0.0.2-patch3"
+              (list :version "0.0.3" :tag "v0.0.3"
+                    :name "Common Harness v0.0.3"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1081,7 +1203,7 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.2-patch3 · latest v0.0.2-patch3 · up to date"
+          (ok (search "Common Harness v0.0.3 · latest v0.0.3 · up to date"
                       text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
@@ -1097,7 +1219,7 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.2-patch3 → v0.1.0 · update available — Run /update to install"
+          (ok (search "Common Harness v0.0.3 → v0.1.0 · update available — Run /update to install"
                       text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)
@@ -1224,6 +1346,7 @@ SECRET_SKILL_TOKEN
            (context-trim-tests root)
            (custom-settings-tests root)
            (ui-entry-tests root)
+           (capability-tests root)
            (update-tests root)
            (let* ((settings-path (merge-pathnames "settings.json" root))
                   (settings (load-settings :settings-path settings-path))

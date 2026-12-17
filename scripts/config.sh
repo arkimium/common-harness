@@ -19,7 +19,11 @@ Options:
   --sbcl PATH        SBCL executable (default: \$COMMON_HARNESS_SBCL, \$SBCL, or sbcl)
   --os OS            OS label to record (default: \$COMMON_HARNESS_OS or host)
   --arch ARCH        CPU architecture to record (default: \$COMMON_HARNESS_ARCH or host)
+  --no-install-deps  Do not auto-install missing SBCL/curl
   -h, --help         Show this help
+
+Missing SBCL or curl dependencies are installed automatically with the host
+package manager before configuration fails.
 EOF
 }
 
@@ -28,6 +32,10 @@ CONFIG_DIR="${COMMON_HARNESS_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-.}/.config}/
 SBCL_OPTION="${COMMON_HARNESS_SBCL:-${SBCL:-sbcl}}"
 OS_OPTION="${COMMON_HARNESS_OS:-}"
 ARCH_OPTION="${COMMON_HARNESS_ARCH:-}"
+AUTO_INSTALL_DEPS=1
+if [ "${COMMON_HARNESS_NO_INSTALL_DEPS:-0}" = "1" ]; then
+  AUTO_INSTALL_DEPS=0
+fi
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,6 +64,10 @@ while [ $# -gt 0 ]; do
       ARCH_OPTION=$2
       shift 2
       ;;
+    --no-install-deps)
+      AUTO_INSTALL_DEPS=0
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -66,11 +78,36 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-SBCL_PATH=$(command -v "$SBCL_OPTION" 2>/dev/null || true)
+resolve_dep() {
+  case "$1" in
+    */*)
+      if [ -x "$1" ]; then printf '%s\n' "$1"; fi
+      ;;
+    *)
+      command -v "$1" 2>/dev/null || true
+      ;;
+  esac
+}
+
+SBCL_PATH=$(resolve_dep "$SBCL_OPTION")
+CURL_PATH=$(resolve_dep curl)
+if [ -z "$SBCL_PATH" ] || [ -z "$CURL_PATH" ]; then
+  if [ "$AUTO_INSTALL_DEPS" -eq 1 ]; then
+    "$SCRIPT_DIR/install-deps.sh" --sbcl "$SBCL_OPTION" || true
+    . "$SCRIPT_DIR/common.sh"
+    for _dir in /usr/local/bin /opt/homebrew/bin /opt/local/bin "${HOME:-.}/.local/bin"; do
+      case ":${PATH:-}:" in
+        *":$_dir:"*) ;;
+        *) [ -d "$_dir" ] && PATH="$_dir:$PATH" ;;
+      esac
+    done
+    export PATH
+    SBCL_PATH=$(resolve_dep "$SBCL_OPTION")
+    CURL_PATH=$(resolve_dep curl)
+  fi
+fi
 [ -n "$SBCL_PATH" ] || die "SBCL not found ($SBCL_OPTION). Install SBCL 2.x or pass --sbcl PATH."
 [ -x "$SBCL_PATH" ] || die "SBCL is not executable: $SBCL_PATH"
-
-CURL_PATH=$(command -v curl 2>/dev/null || true)
 [ -n "$CURL_PATH" ] || die "curl not found in PATH. curl is required at runtime."
 
 RG_PATH=$(command -v rg 2>/dev/null || true)

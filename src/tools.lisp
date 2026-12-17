@@ -4,7 +4,8 @@
   name
   description
   parameters
-  handler)
+  handler
+  capability)
 
 (defstruct tool-context
   settings
@@ -404,12 +405,8 @@ thread so timeouts also work on macOS and Windows."
                           exit-code
                           timed-out-p
                           (if (string-empty-p output) "(no output)" output))))
-        (when truncated-p
-          (setf text (concat text
-                             (string #\Newline)
-                             "[output truncated by the harness]"
-                             (string #\Newline))))
-        (values text (zerop exit-code))))))
+        (values text (zerop exit-code)
+                (when truncated-p "Tool output truncated."))))))
 
 ;;;; read_file
 
@@ -586,10 +583,9 @@ thread so timeouts also work on macOS and Windows."
              (text (if shown
                        (join-lines shown)
                        "No files matched.")))
-        (when (> count (length shown))
-          (setf text (format nil "~A~%~%[showing ~D of ~D matches]"
-                             text (length shown) count)))
-        (values text t)))))
+        (values text t
+                (when (> count (length shown))
+                  (format nil "Showing ~D of ~D matches." (length shown) count)))))))
 
 ;;;; grep
 
@@ -642,12 +638,8 @@ thread so timeouts also work on macOS and Windows."
                 (member exit-code '(0 1)))
            (values "No matches." t))
           ((member exit-code '(0 1))
-           (values (if truncated-p
-                       (concat output
-                               (string #\Newline)
-                               "[output truncated by the harness]")
-                       output)
-                   t))
+           (values output t
+                   (when truncated-p "Tool output truncated.")))
           (t
            (values (format nil "grep exited with code ~D~%~A"
                            exit-code output)
@@ -664,6 +656,788 @@ thread so timeouts also work on macOS and Windows."
                :message (format nil "Unknown skill ~S. Available skills: ~{~A~^, ~}."
                                 name (or names '("none"))))))
     (values (skill-tool-result skill) t)))
+
+;;;; Search and fetch
+
+(defun search-endpoint ()
+  (let ((override (uiop:getenv "COMMON_HARNESS_SEARCH_URL")))
+    (if (and override (not (string-empty-p override)))
+        override
+        "https://html.duckduckgo.com/html/")))
+
+(defun search-request-url (query)
+  (let* ((endpoint (search-endpoint))
+         (encoded (url-encode query)))
+    (cond
+      ((search "{query}" endpoint)
+       (string-replace-all endpoint "{query}" encoded))
+      ((search "?" endpoint)
+       (concat endpoint "&q=" encoded))
+      (t (concat endpoint "?q=" encoded)))))
+
+(defun decode-search-url (href)
+  (let ((url (html-unescape (trim-string href))))
+    (cond
+      ((search "uddg=" url)
+       (let* ((start (+ (search "uddg=" url) 5))
+              (end (or (position #\& url :start start) (length url))))
+         (url-decode (subseq url start end))))
+      ((string-prefix-p "//" url) (concat "https:" url))
+      (t url))))
+
+(defun extract-attribute (tag name)
+  (let* ((lower (string-downcase tag))
+         (needle (concat name "=\""))
+         (position (search needle lower)))
+    (when position
+      (let* ((start (+ position (length needle)))
+             (end (position #\" tag :start start)))
+        (and end (subseq tag start end))))))
+
+(defun html-search-results (html limit)
+  (let ((results '())
+        (seen (make-hash-table :test 'equal))
+        (position 0)
+        (length (length html)))
+    (loop while (and (< (length results) limit) (< position length))
+          do (let ((marker (search "result__a" html :start2 position :test #'char-equal)))
+               (unless marker (return))
+               (let* ((anchor-start (or (search "<a" html :end2 marker :from-end t) 0))
+                      (tag-end (position #\> html :start marker))
+                      (tag (and tag-end (subseq html anchor-start tag-end)))
+                      (href (and tag (extract-attribute tag "href")))
+                      (title-end (and tag-end (search "</a>" html :start2 (1+ tag-end))))
+                      (title (if (and tag-end title-end)
+                                 (trim-string
+                                  (html-to-text (subseq html (1+ tag-end) title-end)))
+                                 ""))
+                      (snippet-marker (search "result__snippet" html
+                                               :start2 (or title-end (1+ marker))
+                                               :end2 (min length (+ (or title-end 0) 3000))
+                                               :test #'char-equal))
+                      (snippet-tag-end (and snippet-marker
+                                            (position #\> html :start snippet-marker)))
+                      (snippet-end (and snippet-tag-end
+                                        (or (search "</a>" html :start2 snippet-tag-end)
+                                            (search "</div>" html :start2 snippet-tag-end)
+                                            (min length (+ snippet-tag-end 600)))))
+                      (snippet (if (and snippet-tag-end snippet-end)
+                                   (trim-string
+                                    (html-to-text (subseq html (1+ snippet-tag-end)
+                                                          snippet-end)))
+                                   ""))
+                      (url (and href (decode-search-url href))))
+                 (when (and url (not (string-empty-p url))
+                            (not (string-prefix-p "javascript:" url))
+                            (not (gethash url seen)))
+                   (setf (gethash url seen) t)
+                   (push (list :title (if (string-empty-p title) url title)
+                               :url url
+                               :snippet snippet)
+                         results))
+                 (setf position (if title-end (1+ title-end) (1+ marker)))
+                 (when (> (length results) (* limit 4))
+                   (return)))))
+    (nreverse (if (> (length results) limit)
+                  (subseq results 0 limit)
+                  results))))
+
+(defun json-search-results (value limit)
+  (let ((items (cond
+                 ((vectorp value) value)
+                 ((hash-table-p value)
+                  (or (let ((v (jget value "results")))
+                        (and (vectorp v) v))
+                      (let ((v (jget value "items")))
+                        (and (vectorp v) v))
+                      (let ((v (jget value "data")))
+                        (and (vectorp v) v))))
+                 (t nil))))
+    (loop for item across (or items #())
+          for index from 0
+          while (< index limit)
+          when (hash-table-p item)
+            collect (list :title (or (let ((v (jget item "title"))) (and (stringp v) v)) "")
+                          :url (or (let ((v (or (jget item "url")
+                                                (jget item "link")
+                                                (jget item "href"))))
+                                     (and (stringp v) v))
+                                   "")
+                          :snippet (or (let ((v (or (jget item "snippet")
+                                                    (jget item "description")
+                                                    (jget item "summary"))))
+                                         (and (stringp v) v))
+                                       "")))))
+
+(defun format-search-results (results)
+  (if (null results)
+      "No search results."
+      (with-output-to-string (out)
+        (loop for result in results
+              for index from 1
+              do (format out "~D. ~A~%~@[   ~A~%~]~@[   ~A~%~]"
+                         index
+                         (or (getf result :title) "")
+                         (let ((url (getf result :url)))
+                           (and url (not (string-empty-p url)) url))
+                         (let ((snippet (getf result :snippet)))
+                           (and snippet (not (string-empty-p snippet)) snippet)))))))
+
+(defun tool-web-search (arguments context)
+  (declare (ignore context))
+  (let* ((query (string-argument arguments "query"))
+         (limit (integer-argument arguments "limit" 5 1 10))
+         (url (search-request-url query))
+         (text (http-get-text url
+                              (list (cons "User-Agent" *user-agent*)
+                                    (cons "Accept"
+                                          "text/html,application/json;q=0.9,*/*;q=0.8"))
+                              :idle-timeout 30 :max-time 45)))
+    (let* ((trimmed (trim-string text))
+           (results
+             (if (and (plusp (length trimmed))
+                      (or (char= (char trimmed 0) #\{)
+                          (char= (char trimmed 0) #\[)))
+                 (handler-case
+                     (let* ((value (parse-json trimmed))
+                            (formatted (if (hash-table-p value)
+                                           (or (jget value "results")
+                                               (jget value "items")
+                                               (jget value "data")
+                                               value)
+                                           value)))
+                       (if (and (vectorp formatted)
+                                (plusp (length formatted)))
+                           (json-search-results formatted limit)
+                           (json-search-results value limit)))
+                   (json-error () (html-search-results text limit)))
+                 (html-search-results text limit))))
+      (values (format-search-results results) t))))
+
+(defun tool-web-fetch (arguments context)
+  (declare (ignore context))
+  (let* ((url (trim-string (string-argument arguments "url")))
+         (max-chars (integer-argument arguments "max_chars" 12000 500 200000)))
+    (unless (or (string-prefix-p "http://" url :test #'char-equal)
+                (string-prefix-p "https://" url :test #'char-equal))
+      (error 'tool-error :message "URL must start with http:// or https://."))
+    (let* ((text (http-get-text
+                  url
+                  (list (cons "User-Agent" *user-agent*)
+                        (cons "Accept" "text/html,application/xhtml+xml,text/plain,application/json,*/*"))
+                  :idle-timeout 30 :max-time 45 :max-bytes 3000000))
+           (trimmed (trim-string text))
+           (lower (string-downcase (subseq trimmed 0 (min 512 (length trimmed)))))
+           (content (if (or (search "<html" lower)
+                            (search "<!doctype" lower)
+                            (search "<body" lower)
+                            (and (plusp (length trimmed))
+                                 (char= (char trimmed 0) #\<)))
+                        (html-to-text trimmed)
+                        trimmed))
+           (overflow (> (length content) max-chars))
+           (clipped (if overflow (subseq content 0 max-chars) content)))
+      (values (if (string-empty-p (trim-string clipped))
+                  "(empty response)"
+                  clipped)
+              t
+              (when overflow "Fetched page truncated.")))))
+
+;;;; File parsing, PDF extraction, and OCR
+
+(defun lower-extension (path)
+  (string-downcase (or (pathname-type path) "")))
+
+(defun file-magic-prefix-p (path prefix-length predicate)
+  (with-open-file (stream path :direction :input
+                          :element-type '(unsigned-byte 8)
+                          :if-does-not-exist nil)
+    (when stream
+      (let ((buffer (make-array prefix-length :element-type '(unsigned-byte 8)
+                                :initial-element 0))
+            (count 0))
+        (setf count (read-sequence buffer stream))
+        (funcall predicate buffer count)))))
+
+(defun file-starts-with-bytes (path bytes)
+  (file-magic-prefix-p
+   path (length bytes)
+   (lambda (buffer count)
+     (and (>= count (length bytes))
+          (loop for index below (length bytes)
+                always (= (aref buffer index) (aref bytes index)))))))
+
+(defun image-extension-p (extension)
+  (member extension '("png" "jpg" "jpeg" "gif" "bmp" "tif" "tiff" "webp")
+          :test #'string=))
+
+(defun image-mime-type (path)
+  (let ((extension (lower-extension path)))
+    (cond
+      ((member extension '("jpg" "jpeg") :test #'string=) "image/jpeg")
+      ((string= extension "png") "image/png")
+      ((string= extension "gif") "image/gif")
+      ((string= extension "bmp") "image/bmp")
+      ((member extension '("tif" "tiff") :test #'string=) "image/tiff")
+      ((string= extension "webp") "image/webp")
+      (t "application/octet-stream"))))
+
+(defun ocr-with-provider (context path &key prompt)
+  (let* ((settings (tool-context-settings context))
+         (provider (settings-provider settings))
+         (model (or (provider-ocr-model provider) (settings-model settings)))
+         (image-data (base64-encode-file path))
+         (mime (image-mime-type path))
+         (request-prompt (or prompt
+                             "Extract all text from this image (OCR). Return only the extracted text."))
+         (api (provider-api provider))
+         (headers (provider-auth-headers provider
+                                         :accept "application/json"
+                                         :content-type "application/json")))
+    (cond
+      ((string= api "openai")
+       (let* ((body (jobj "model" model
+                          "stream" :false
+                          "messages"
+                          (jarr
+                           (jobj "role" "user"
+                                 "content"
+                                 (jarr
+                                  (jobj "type" "text" "text" request-prompt)
+                                  (jobj "type" "image_url"
+                                        "image_url"
+                                        (jobj "url"
+                                              (concat "data:" mime ";base64,"
+                                                      image-data))))))))
+              (response (post-json-value
+                         (request-url provider)
+                         (encode-json body)
+                         headers
+                         :idle-timeout (settings-http-idle-timeout settings)))
+              (choices (and (hash-table-p response) (jget response "choices"))))
+         (when (and (hash-table-p response) (error-object-message response))
+           (error 'provider-error :message (error-object-message response)))
+         (unless (and (vectorp choices) (plusp (length choices)))
+           (error 'provider-error :message "OCR response did not include choices."))
+         (let* ((message (jget (aref choices 0) "message"))
+                (content (and (hash-table-p message) (jget message "content"))))
+           (cond
+             ((stringp content) content)
+             ((vectorp content)
+              (with-output-to-string (out)
+                (loop for part across content
+                      for text = (and (hash-table-p part)
+                                      (let ((value (jget part "text")))
+                                        (and (stringp value) value)))
+                      do (when text (write-string text out)))))
+             (t (error 'provider-error :message "OCR response did not include text."))))))
+      ((string= api "anthropic")
+       (let* ((body (jobj "model" model
+                          "max_tokens" (min 4096 (max 512 (settings-max-tokens settings)))
+                          "messages"
+                          (jarr
+                           (jobj "role" "user"
+                                 "content"
+                                 (jarr
+                                  (jobj "type" "image"
+                                        "source"
+                                        (jobj "type" "base64"
+                                              "media_type" mime
+                                              "data" image-data))
+                                  (jobj "type" "text" "text" request-prompt))))))
+              (response (post-json-value
+                         (request-url provider)
+                         (encode-json body)
+                         headers
+                         :idle-timeout (settings-http-idle-timeout settings)))
+              (content (and (hash-table-p response) (jget response "content"))))
+         (when (and (hash-table-p response) (error-object-message response))
+           (error 'provider-error :message (error-object-message response)))
+         (unless (vectorp content)
+           (error 'provider-error :message "OCR response did not include content."))
+         (with-output-to-string (out)
+           (loop for block across content
+                 when (and (hash-table-p block)
+                           (equal (jget block "type") "text"))
+                   do (let ((text (jget block "text")))
+                        (when (stringp text) (write-string text out)))))))
+      (t
+       (error 'provider-error
+              :message (format nil "Provider ~A does not support OCR requests."
+                               (provider-label provider)))))))
+
+(defun tesseract-output (path)
+  (let ((tesseract (find-executable "tesseract")))
+    (unless tesseract
+      (error 'tool-error
+             :message "OCR requires a model with the ocr capability or the tesseract executable."))
+    (multiple-value-bind (output exit-code)
+        (run-captured-command
+         (list (uiop:native-namestring tesseract) (uiop:native-namestring path) "stdout")
+         :timeout 90 :output-limit 200000)
+      (unless (zerop exit-code)
+        (error 'tool-error
+               :message (format nil "tesseract failed (exit ~D): ~A"
+                                exit-code (trim-string output))))
+      (trim-string output))))
+
+(defun ocr-image-text (context path &key prompt)
+  (let ((settings (tool-context-settings context)))
+    (cond
+      ((model-capability-p settings :ocr)
+       (handler-case
+           (ocr-with-provider context path :prompt prompt)
+         (provider-error (condition)
+           (if (find-executable "tesseract")
+               (tesseract-output path)
+               (error condition)))))
+      ((find-executable "tesseract")
+       (tesseract-output path))
+      (t
+       (error 'tool-error
+              :message "OCR is not available for this model; enable the ocr capability or install tesseract.")))))
+
+(defun tool-ocr-image (arguments context)
+  (let* ((path (resolve-tool-path (string-argument arguments "path")))
+         (prompt (string-argument arguments "prompt" :required nil)))
+    (unless (probe-file path)
+      (error 'tool-error :message (format nil "Image does not exist: ~A" path)))
+    (when (uiop:directory-exists-p path)
+      (error 'tool-error :message (format nil "Expected an image file, got a directory: ~A" path)))
+    (unless (image-extension-p (lower-extension path))
+      (error 'tool-error
+             :message (format nil "Unsupported image type: ~A" (display-path path))))
+    (values (trim-string (ocr-image-text context path :prompt prompt)) t)))
+
+(defun strip-simple-tags (text)
+  (html-to-text text))
+
+(defun xml-to-text (xml)
+  (let ((text (or xml "")))
+    (setf text (string-replace-all text "</w:p>" (string #\Newline))
+          text (string-replace-all text "<w:tab/>" (string #\Tab))
+          text (string-replace-all text "<w:br/>" (string #\Newline))
+          text (string-replace-all text "</a:p>" (string #\Newline))
+          text (string-replace-all text "</text:p>" (string #\Newline))
+          text (string-replace-all text "</row>" (string #\Newline))
+          text (string-replace-all text "</c>" (string #\Tab)))
+    (html-to-text text)))
+
+(defun extract-xml-element-values (xml tag)
+  (let* ((open (concat "<" tag))
+         (close (concat "</" tag ">"))
+         (position 0)
+         (values '()))
+    (loop
+      (let ((start (search open xml :start2 position :test #'char-equal)))
+        (unless start (return))
+        (let* ((tag-end (position #\> xml :start start))
+               (end (and tag-end (search close xml :start2 (1+ tag-end)
+                                         :test #'char-equal))))
+          (unless (and tag-end end) (return))
+          (push (html-unescape (subseq xml (1+ tag-end) end)) values)
+          (setf position (+ end (length close))))))
+    (nreverse values)))
+
+(defun parse-pdf-text (path)
+  (let ((pdftotext (find-executable "pdftotext")))
+    (when pdftotext
+      (multiple-value-bind (output exit-code)
+          (run-captured-command
+           (list (uiop:native-namestring pdftotext) "-q" "-layout"
+                 (uiop:native-namestring path) "-")
+           :timeout 45 :output-limit 500000)
+        (when (and (zerop exit-code)
+                   (not (string-empty-p (trim-string output))))
+          (return-from parse-pdf-text (trim-string output)))))
+    ;; Fallback for simple uncompressed PDFs: extract literal strings in text objects.
+    (let* ((raw (with-open-file (stream path :direction :input
+                                        :element-type 'character
+                                        :external-format :latin-1)
+                  (let ((buffer (make-string (file-length stream))))
+                    (read-sequence buffer stream)
+                    buffer)))
+           (length (length raw))
+           (texts '()))
+      (loop with index = 0
+            while (< index length)
+            for character = (char raw index)
+            do (cond
+                 ((char= character #\()
+                  (let ((depth 1)
+                        (out (make-string-output-stream))
+                        (cursor (1+ index))
+                        (escaped nil))
+                    (loop while (and (< cursor length) (plusp depth))
+                          for next = (char raw cursor)
+                          do (cond
+                               (escaped
+                                (write-char
+                                 (case next
+                                   (#\n #\Newline)
+                                   (#\r #\Return)
+                                   (#\t #\Tab)
+                                   (#\b #\Backspace)
+                                   (#\f #\Page)
+                                   (#\( #\()
+                                   (#\) #\))
+                                   (#\\ #\\)
+                                   (t next))
+                                 out)
+                                (setf escaped nil))
+                               ((char= next #\\)
+                                (setf escaped t))
+                               ((char= next #\()
+                                (incf depth)
+                                (write-char next out))
+                               ((char= next #\))
+                                (decf depth)
+                                (unless (zerop depth) (write-char next out)))
+                               (t (write-char next out)))
+                             (incf cursor))
+                    (let ((piece (trim-string (get-output-stream-string out))))
+                      (when (and (> (length piece) 1)
+                                 (every (lambda (c)
+                                          (or (graphic-char-p c) (member c '(#\Space #\Tab #\Newline))))
+                                        piece))
+                        (push piece texts)))
+                    (setf index cursor)))
+                 (t (incf index))))
+      (if texts
+          (format nil "~{~A~^ ~}" (nreverse texts))
+          (error 'tool-error
+                 :message "Could not extract text from PDF; install pdftotext for full support.")))))
+
+(defun extract-zip-archive (archive destination)
+  (let ((archive-name (uiop:native-namestring archive))
+        (destination-name (uiop:native-namestring destination)))
+    (labels ((run (argv)
+               (multiple-value-bind (output exit-code)
+                   (run-captured-command argv :timeout 120 :output-limit 8000)
+                 (when (zerop exit-code)
+                   (return-from extract-zip-archive t))
+                 (error 'tool-error
+                        :message (format nil "Archive extraction failed (exit ~D): ~A"
+                                         exit-code (trim-string output))))))
+      (let ((unzip (find-executable "unzip")))
+        (when unzip
+          (run (list (uiop:native-namestring unzip) "-o" archive-name
+                     "-d" destination-name))))
+      (let ((powershell (powershell-program)))
+        (when powershell
+          (run (list (uiop:native-namestring powershell)
+                     "-NoLogo" "-NoProfile" "-Command"
+                     (format nil "Expand-Archive -Force -LiteralPath '~A' -DestinationPath '~A'"
+                             (string-replace-all archive-name "'" "''")
+                             (string-replace-all destination-name "'" "''"))))))
+      (error 'tool-error
+             :message "unzip or PowerShell is required to extract office documents."))))
+
+(defun call-with-extracted-archive (archive function)
+  (let ((directory
+          (merge-pathnames
+           (format nil "common-harness-doc-~D-~D/"
+                   (get-universal-time) (random 1000000))
+           (uiop:temporary-directory))))
+    (ensure-directories-exist directory)
+    (unwind-protect
+         (progn
+           (extract-zip-archive archive directory)
+           (funcall function directory))
+      (ignore-errors
+        (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
+
+(defun read-file-if-exists (path)
+  (when (probe-file path)
+    (uiop:read-file-string path :external-format :utf-8)))
+
+(defun sorted-directory-files (directory)
+  (sort (copy-list (ignore-errors (uiop:directory-files directory)))
+        #'string< :key #'namestring))
+
+(defun docx-text (path)
+  (call-with-extracted-archive
+   path
+   (lambda (directory)
+     (let ((xml (read-file-if-exists
+                 (merge-pathnames "word/document.xml" directory))))
+       (unless xml
+         (error 'tool-error :message "DOCX archive does not contain word/document.xml."))
+       (xml-to-text xml)))))
+
+(defun xlsx-text (path)
+  (call-with-extracted-archive
+   path
+   (lambda (directory)
+     (let* ((shared-xml (read-file-if-exists
+                         (merge-pathnames "xl/sharedStrings.xml" directory)))
+            (shared (if shared-xml
+                        (coerce (extract-xml-element-values shared-xml "t") 'vector)
+                        #()))
+            (sheet-files (sorted-directory-files
+                          (merge-pathnames "xl/worksheets/" directory)))
+            (rows '()))
+       (dolist (sheet sheet-files)
+         (let ((xml (read-file-if-exists sheet)))
+           (when xml
+             (loop with position = 0
+                   for row-start = (search "<row" xml :start2 position :test #'char-equal)
+                   while row-start
+                   do (let* ((row-end-tag (search "</row>" xml :start2 row-start
+                                                  :test #'char-equal))
+                             (row-end (or row-end-tag (length xml)))
+                             (row-xml (subseq xml row-start row-end))
+                             (cells '()))
+                        (loop with cell-position = 0
+                              for cell-start = (search "<c" row-xml :start2 cell-position
+                                                       :test #'char-equal)
+                              while cell-start
+                              do (let* ((cell-tag-end (position #\> row-xml :start cell-start))
+                                        (cell-tag (and cell-tag-end (subseq row-xml cell-start cell-tag-end)))
+                                        (cell-end (and cell-tag-end
+                                                       (or (search "</c>" row-xml :start2 cell-tag-end
+                                                                   :test #'char-equal)
+                                                           (length row-xml))))
+                                        (cell-body (and cell-tag-end cell-end
+                                                        (subseq row-xml (1+ cell-tag-end) cell-end)))
+                                        (cell-type (and cell-tag (extract-attribute cell-tag "t")))
+                                        (value (cond
+                                                 ((and cell-body (search "<v>" cell-body))
+                                                  (let* ((start (+ (search "<v>" cell-body) 3))
+                                                         (end (or (search "</v>" cell-body :start2 start)
+                                                                  (length cell-body))))
+                                                    (html-unescape (subseq cell-body start end))))
+                                                 ((and cell-body (search "<is>" cell-body))
+                                                  (let ((values (extract-xml-element-values cell-body "t")))
+                                                    (apply #'concat values)))
+                                                 (t "")))
+                                        (formatted
+                                          (if (and cell-type (string= cell-type "s")
+                                                   (plusp (length value)))
+                                              (let ((index (ignore-errors (parse-integer (trim-string value)))))
+                                                (if (and index (< index (length shared)))
+                                                    (aref shared index)
+                                                    value))
+                                              value)))
+                                   (push formatted cells)
+                                   (setf cell-position (or cell-end (1+ cell-start)))))
+                        (push (format nil "~{~A~^~C~}" (nreverse cells) #\Tab) rows)
+                        (setf position (or row-end-tag (length xml))))))))
+       (if rows
+           (format nil "~{~A~^~%~}" (nreverse rows))
+           "")))))
+
+(defun pptx-text (path)
+  (call-with-extracted-archive
+   path
+   (lambda (directory)
+     (let ((slides (sorted-directory-files
+                    (merge-pathnames "ppt/slides/" directory)))
+           (texts '()))
+       (dolist (slide slides)
+         (when (search "slide" (file-namestring slide) :test #'char-equal)
+           (let ((xml (read-file-if-exists slide)))
+             (when xml
+               (push (join-lines (extract-xml-element-values xml "a:t")) texts)))))
+       (join-lines (nreverse texts))))))
+
+(defun rtf-text (path)
+  (let* ((raw (uiop:read-file-string path :external-format :latin-1))
+         (length (length raw))
+         (out (make-string-output-stream)))
+    (loop with index = 0
+          while (< index length)
+          for character = (char raw index)
+          do (cond
+               ((char= character #\\)
+                (let ((next (and (< (1+ index) length) (char raw (1+ index)))))
+                  (cond
+                    ((null next) (incf index))
+                    ((char= next #\')
+                     (let* ((hex (and (< (+ index 3) length)
+                                      (subseq raw (+ index 2) (+ index 4))))
+                            (code (and hex (ignore-errors (parse-integer hex :radix 16)))))
+                       (when code (write-char (code-char code) out))
+                       (incf index 4)))
+                    ((alpha-char-p next)
+                     (let* ((end (loop for cursor from (1+ index)
+                                       while (and (< cursor length)
+                                                  (alpha-char-p (char raw cursor)))
+                                       finally (return cursor)))
+                            (word (subseq raw (1+ index) end)))
+                       (cond
+                         ((string= word "par") (write-char #\Newline out))
+                         ((string= word "tab") (write-char #\Tab out))
+                         ((member word '("fonttbl" "colortbl" "stylesheet" "info" "pict")
+                                  :test #'string=)
+                          (setf end (length raw))))
+                       (setf index end)))
+                    (t (incf index 2)))))
+               ((or (char= character #\{) (char= character #\}))
+                (incf index))
+               (t
+                (write-char character out)
+                (incf index))))
+    (trim-string (get-output-stream-string out))))
+
+(defun binary-file-p (path)
+  (with-open-file (stream path :direction :input
+                          :element-type '(unsigned-byte 8)
+                          :if-does-not-exist nil)
+    (when stream
+      (let* ((buffer (make-array 4096 :element-type '(unsigned-byte 8)))
+             (count (read-sequence buffer stream)))
+        (loop for index below count
+              when (zerop (aref buffer index))
+                return t)))))
+
+(defun parse-file-text (context path)
+  (let* ((extension (lower-extension path))
+         (size (with-open-file (stream path :element-type '(unsigned-byte 8))
+                 (file-length stream))))
+    (when (> size (* 50 1024 1024))
+      (error 'tool-error :message (format nil "File is larger than 50 MiB: ~A" path)))
+    (cond
+      ((image-extension-p extension)
+       (ocr-image-text context path))
+      ((string= extension "pdf")
+       (parse-pdf-text path))
+      ((string= extension "docx")
+       (docx-text path))
+      ((string= extension "xlsx")
+       (xlsx-text path))
+      ((string= extension "pptx")
+       (pptx-text path))
+      ((string= extension "rtf")
+       (rtf-text path))
+      ((member extension '("html" "htm" "xhtml") :test #'string=)
+       (html-to-text (uiop:read-file-string path :external-format :utf-8)))
+      ((member extension '("xml" "svg") :test #'string=)
+       (xml-to-text (uiop:read-file-string path :external-format :utf-8)))
+      ((string= extension "epub")
+       (call-with-extracted-archive
+        path
+        (lambda (directory)
+          (let ((files '()))
+            (labels ((walk (dir)
+                       (dolist (file (sorted-directory-files dir))
+                         (when (member (lower-extension file) '("xhtml" "html" "htm")
+                                       :test #'string=)
+                           (push file files)))
+                       (dolist (sub (sort (copy-list (ignore-errors (uiop:subdirectories dir)))
+                                          #'string< :key #'namestring))
+                         (walk sub))))
+              (walk directory))
+            (join-lines
+             (loop for file in (nreverse files)
+                   collect (html-to-text
+                            (uiop:read-file-string file :external-format :utf-8))))))))
+      (t
+       (let* ((pdf-magic (file-starts-with-bytes path (vector #x25 #x50 #x44 #x46 #x2D)))
+              (png-magic (file-starts-with-bytes path (vector #x89 #x50 #x4E #x47)))
+              (jpg-magic (file-starts-with-bytes path (vector #xFF #xD8 #xFF))))
+         (cond
+           (pdf-magic (parse-pdf-text path))
+           ((or png-magic jpg-magic)
+            (ocr-image-text context path))
+           ((binary-file-p path)
+            (error 'tool-error
+                   :message (format nil "Unsupported binary file format: ~A" (display-path path))))
+           (t
+            (uiop:read-file-string path :external-format :utf-8))))))))
+
+(defun tool-parse-file (arguments context)
+  (let* ((path (resolve-tool-path (string-argument arguments "path")))
+         (max-chars (integer-argument arguments "max_chars" 30000 500 200000)))
+    (unless (probe-file path)
+      (error 'tool-error :message (format nil "File does not exist: ~A" path)))
+    (when (uiop:directory-exists-p path)
+      (error 'tool-error :message (format nil "Expected a file, got a directory: ~A" path)))
+    (let* ((content (parse-file-text context path))
+           (trimmed (string-right-trim (list #\Newline #\Return) content))
+           (overflow (> (length trimmed) max-chars))
+           (clipped (if overflow (subseq trimmed 0 max-chars) trimmed)))
+      (values (if (string-empty-p clipped)
+                  (format nil "(no extractable text in ~A)" (display-path path))
+                  clipped)
+              t
+              (when overflow "Parsed file output truncated.")))))
+
+;;;; ASR and TTS
+
+(defun provider-audio-url (provider endpoint)
+  (unless (string= (provider-api provider) "openai")
+    (error 'tool-error
+           :message (format nil "Provider ~A does not expose an OpenAI-compatible audio endpoint."
+                            (provider-label provider))))
+  (let ((base (string-right-trim "/" (provider-base-url provider))))
+    (when (string-suffix-p "/chat/completions" base)
+      (setf base (subseq base 0 (- (length base) (length "/chat/completions")))))
+    (concat base "/audio/" endpoint)))
+
+(defun tool-transcribe-audio (arguments context)
+  (let* ((settings (tool-context-settings context))
+         (provider (settings-provider settings))
+         (path (resolve-tool-path (string-argument arguments "path")))
+         (language (string-argument arguments "language" :required nil))
+         (prompt (string-argument arguments "prompt" :required nil))
+         (model (or (provider-asr-model provider) "whisper-1")))
+    (unless (probe-file path)
+      (error 'tool-error :message (format nil "Audio file does not exist: ~A" path)))
+    (when (uiop:directory-exists-p path)
+      (error 'tool-error :message (format nil "Expected an audio file, got a directory: ~A" path)))
+    (let* ((fields (append (list (cons "model" model)
+                                 (cons "response_format" "json"))
+                           (when language (list (cons "language" language)))
+                           (when prompt (list (cons "prompt" prompt)))))
+           (response
+             (post-multipart-json
+              (provider-audio-url provider "transcriptions")
+              fields
+              (list (cons "file" path))
+              (provider-auth-headers provider :accept "application/json")
+              :idle-timeout (settings-http-idle-timeout settings)))
+           (text (and (hash-table-p response) (jget response "text"))))
+      (if (stringp text)
+          (values text t)
+          (error 'tool-error
+                 :message "Transcription response did not include text.")))))
+
+(defun tool-text-to-speech (arguments context)
+  (let* ((settings (tool-context-settings context))
+         (provider (settings-provider settings))
+         (text (string-argument arguments "text"))
+         (voice (or (string-argument arguments "voice" :required nil) "alloy"))
+         (format-name (string-downcase
+                       (or (string-argument arguments "format" :required nil) "mp3")))
+         (path-argument (string-argument arguments "path" :required nil))
+         (model (or (provider-tts-model provider) "tts-1")))
+    (unless (member format-name '("mp3" "wav" "opus" "aac" "flac" "pcm")
+                    :test #'string=)
+      (error 'tool-error
+             :message "Audio format must be mp3, wav, opus, aac, flac, or pcm."))
+    (let* ((destination
+             (if path-argument
+                 (expand-path path-argument)
+                 (merge-pathnames (format nil "speech.~A" format-name)
+                                  (uiop:getcwd))))
+           (body (jobj "model" model
+                       "input" text
+                       "voice" voice
+                       "response_format" format-name)))
+      (post-json-to-file
+       (provider-audio-url provider "speech")
+       (encode-json body)
+       (provider-auth-headers provider
+                              :accept "audio/*"
+                              :content-type "application/json")
+       destination
+       :idle-timeout (settings-http-idle-timeout settings))
+      (let ((size (with-open-file (stream destination :element-type '(unsigned-byte 8))
+                    (file-length stream))))
+        (values (format nil "Wrote ~D bytes of ~A audio to ~A."
+                        size format-name (display-path destination))
+                t)))))
 
 ;;;; Tool catalog
 
@@ -760,7 +1534,92 @@ thread so timeouts also work on macOS and Windows."
      (jobj "name" (jobj "type" "string"
                         "description" "Skill name from the available-skills list."))
      '("name"))
-    :handler #'tool-skill)))
+    :handler #'tool-skill)
+   (make-tool
+    :name "web_search"
+    :capability :search
+    :description "Search the web and return numbered result titles, URLs, and snippets."
+    :parameters
+    (object-schema
+     (jobj "query" (jobj "type" "string"
+                         "description" "Search query.")
+           "limit" (jobj "type" "integer"
+                         "minimum" 1
+                         "maximum" 10
+                         "description" "Maximum results to return (default 5)."))
+     '("query"))
+    :handler #'tool-web-search)
+   (make-tool
+    :name "web_fetch"
+    :capability :fetch
+    :description "Fetch a URL over HTTP(S) and return its extracted text, capped to max_chars."
+    :parameters
+    (object-schema
+     (jobj "url" (jobj "type" "string"
+                       "description" "http:// or https:// URL to fetch.")
+           "max_chars" (jobj "type" "integer"
+                             "minimum" 500
+                             "maximum" 200000
+                             "description" "Maximum characters to return (default 12000)."))
+     '("url"))
+    :handler #'tool-web-fetch)
+   (make-tool
+    :name "parse_file"
+    :capability :file-parse
+    :description "Extract text from text, HTML, XML, PDF, DOCX, XLSX, PPTX, EPUB, or RTF files. Images are OCR'd when supported."
+    :parameters
+    (object-schema
+     (jobj "path" (jobj "type" "string"
+                        "description" "File path, relative to the project or absolute.")
+           "max_chars" (jobj "type" "integer"
+                             "minimum" 500
+                             "maximum" 200000
+                             "description" "Maximum characters to return (default 30000)."))
+     '("path"))
+    :handler #'tool-parse-file)
+   (make-tool
+    :name "ocr_image"
+    :capability :ocr
+    :description "Extract text from an image using the active model's vision/OCR capability or tesseract when installed."
+    :parameters
+    (object-schema
+     (jobj "path" (jobj "type" "string"
+                        "description" "Image path, relative to the project or absolute.")
+           "prompt" (jobj "type" "string"
+                          "description" "Optional OCR instruction."))
+     '("path"))
+    :handler #'tool-ocr-image)
+   (make-tool
+    :name "transcribe_audio"
+    :capability :asr
+    :description "Transcribe an audio file to text using the provider's audio transcription endpoint."
+    :parameters
+    (object-schema
+     (jobj "path" (jobj "type" "string"
+                        "description" "Audio file path, relative to the project or absolute.")
+           "language" (jobj "type" "string"
+                            "description" "Optional language hint.")
+           "prompt" (jobj "type" "string"
+                          "description" "Optional transcription prompt."))
+     '("path"))
+    :handler #'tool-transcribe-audio)
+   (make-tool
+    :name "text_to_speech"
+    :capability :tts
+    :description "Synthesize speech from text using the provider's text-to-speech endpoint and save the audio file."
+    :parameters
+    (object-schema
+     (jobj "text" (jobj "type" "string"
+                        "description" "Text to speak.")
+           "path" (jobj "type" "string"
+                        "description" "Output audio path (default speech.<format>).")
+           "voice" (jobj "type" "string"
+                         "description" "Voice name (default alloy).")
+           "format" (jobj "type" "string"
+                          "enum" (jarr "mp3" "wav" "opus" "aac" "flac" "pcm")
+                          "description" "Output audio format (default mp3)."))
+     '("text"))
+    :handler #'tool-text-to-speech)))
 
 (defparameter *tools* (make-tools))
 
@@ -782,19 +1641,22 @@ thread so timeouts also work on macOS and Windows."
       (return-from execute-tool
         (values "ERROR: tool arguments must be a JSON object." nil)))
     (handler-case
-        (multiple-value-bind (output success)
+        (multiple-value-bind (output success warning)
             (funcall (tool-handler tool) arguments context)
           (let* ((limit (settings-max-output-chars
                          (tool-context-settings context)))
                  (text (if (stringp output)
                            output
                            (format nil "~A" output)))
-                 (truncated (truncate-string text limit
-                                             "... [tool output truncated]")))
-            (values truncated success)))
+                 (overflow (> (length text) limit))
+                 (clipped (if overflow (subseq text 0 limit) text))
+                 (notice (or warning
+                             (and overflow
+                                  "Tool output truncated; warning kept out of model context."))))
+            (values clipped success notice)))
       (harness-interrupted (condition)
         (error condition))
       (tool-error (condition)
-        (values (format nil "ERROR: ~A" (common-harness-error-message condition)) nil))
+        (values (format nil "ERROR: ~A" (common-harness-error-message condition)) nil nil))
       (error (condition)
-        (values (format nil "ERROR: ~A" condition) nil)))))
+        (values (format nil "ERROR: ~A" condition) nil nil)))))

@@ -20,14 +20,16 @@
 (defun make-system-prompt (settings skills)
   (multiple-value-bind (second minute hour day month year)
       (get-decoded-time)
-    (let ((agent (settings-agent settings)))
-      (format nil
+  (let* ((agent (settings-agent settings))
+         (capabilities (settings-model-capabilities settings)))
+    (format nil
               "You are ~A, the ~A agent inside Common Harness, a coding agent working in a terminal.~%~
 The user is ~A.~%~
 Workspace: ~A~%~
 Current date: ~4,'0D-~2,'0D-~2,'0D ~2,'0D:~2,'0D:~2,'0D~%~
 Thinking effort: ~A — ~A~%~
-Permission mode: ~A.~%~%~
+Permission mode: ~A.~%~
+~A~%~%~
 Use the provided tools to inspect and modify the project. Read files before editing them. Prefer edit_file for small changes and write_file for new files. Use bash for builds and tests. Verify your work instead of claiming success without evidence. Tool output may be truncated, so request narrower ranges when needed. Never print secrets from environment variables or files.~%~%~
 Agent role (~A): ~A~%~%~
 Skills are reusable instruction packs. When a task matches a skill, call the skill tool first and follow its instructions.~%~%~
@@ -42,6 +44,10 @@ Speed mode guidance: ~A"
               (settings-thinking settings)
               (thinking-guidance (settings-thinking settings))
               (settings-permissions settings)
+              (if capabilities
+                  (format nil "Model capabilities enabled: ~{~A~^, ~}."
+                          (mapcar #'capability-keyword-name capabilities))
+                  "Model capabilities enabled: none.")
               (agent-profile-name agent)
               (agent-profile-prompt agent)
               (skill-index-text skills)
@@ -159,7 +165,13 @@ Returns (values kept-messages dropped-turn-count estimated-tokens)."
 ;;;; Permissions and tool selection
 
 (defun mutating-tool-p (tool-name)
-  (member tool-name '("bash" "write_file" "edit_file") :test #'string=))
+  (member tool-name '("bash" "write_file" "edit_file" "text_to_speech")
+          :test #'string=))
+
+(defun tool-capability-enabled-p (settings tool)
+  (let ((capability (tool-capability tool)))
+    (or (null capability)
+        (model-capability-p settings capability))))
 
 (defun active-tools (settings)
   (let ((agent (settings-agent settings))
@@ -167,6 +179,7 @@ Returns (values kept-messages dropped-turn-count estimated-tokens)."
     (remove-if-not
      (lambda (tool)
        (and (agent-allows-tool-p agent (tool-name tool))
+            (tool-capability-enabled-p settings tool)
             (or (not readonly)
                 (not (member (tool-name tool) '("write_file" "edit_file")
                              :test #'string=)))))
@@ -263,18 +276,20 @@ allowed without prompting; sensitive commands follow the permission mode."
                         (summary (summarize-tool-call name arguments-json))
                         (start (get-internal-real-time)))
                    (ui-tool-call ui name summary)
-                   (multiple-value-bind (result success)
+                   (multiple-value-bind (result success warning)
                        (multiple-value-bind (allowed denial)
                            (tool-permission-check settings name summary confirm-fn
                                                   :arguments-json arguments-json)
                          (if (not allowed)
-                             (values denial nil)
+                             (values denial nil nil)
                              (if tool
                                  (execute-tool tool arguments-json context)
-                                 (values (format nil "ERROR: unknown tool ~S." name) nil))))
+                                 (values (format nil "ERROR: unknown tool ~S." name) nil nil))))
                      (check-turn-interrupt)
                      (let ((elapsed (elapsed-seconds start)))
                        (ui-tool-result ui success result elapsed)
+                       (when warning
+                         (ui-warning ui "~A" warning))
                        (setf messages
                              (append messages
                                      (list (list :role :tool

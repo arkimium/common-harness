@@ -127,7 +127,7 @@
   (format stream "then ~~/.config/common-harness/settings.json. A default file is created.~%")
   (format stream "API keys can be supplied with /login or the listed environment variables.~%~%")
   (format stream "Interactive commands (case-insensitive): /settings, /provider, /model,~%")
-  (format stream "/switch, /thinking, /context, /permissions, /login, /logout,~%")
+  (format stream "/switch, /thinking, /capabilities, /context, /permissions, /login, /logout,~%")
   (format stream "/identity, /skills, /skill, /session, /sessions, /reload, /new,~%")
   (format stream "/clean, /clear, /copyright, /update, /restart, /help, /wq.~%")
   (format stream "Prefix !command runs a local shell command; @TEXT sends TEXT to the model.~%"))
@@ -266,8 +266,7 @@
 ;;;; Turn watcher for ESC interrupt and F5 retry
 
 (defun watcher-read-char (seconds)
-  (when (stdin-ready-p (or seconds 0))
-    (read-char *standard-input* nil nil)))
+  (read-stdin-char (or seconds 0)))
 
 (defun watcher-handle-escape (settings)
   (let ((next (watcher-read-char 0.02)))
@@ -310,12 +309,11 @@
               (lambda ()
                 (loop while (not (car stop-cell))
                       do (unless *watcher-paused*
-                           (when (stdin-ready-p 0)
-                             (let ((character (read-char *standard-input* nil nil)))
-                               (when character
-                                 (if (char= character #\Escape)
-                                     (watcher-handle-escape settings)
-                                     (queue-input-char character))))))
+                           (let ((character (read-stdin-char 0)))
+                             (when character
+                               (if (char= character #\Escape)
+                                   (watcher-handle-escape settings)
+                                   (queue-input-char character)))))
                          (sleep 0.02)))
               :name "common-harness-input-watcher")))
       (list :thread thread :stop-cell stop-cell))
@@ -836,27 +834,125 @@
                    (or (settings-model settings) "(none)")))
       (t
        (show-model-index-list ui provider settings)
-       (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
-           (let* ((current (settings-model settings))
-                  (initial (or (position current models :test #'string=) 0))
-                  (chosen (ui-choose-list ui "Select model index" "" models
-                                          :initial initial)))
-             (cond
-               ((null chosen)
-                (ui-info ui "Keeping model ~A."
-                         (or (settings-model settings) "(none)")))
-               (t
-                (let ((model (select-provider-model-by-index
-                              settings provider (1+ chosen))))
-                  (ui-info ui "Selected model ~A." model)))))
-           (let ((current (settings-model settings)))
-             (unless (member current models :test #'string=)
-               (select-settings-model settings (first models))
-               (ui-info ui "Selected model ~A." (settings-model settings)))))))
+       (cond
+         ((and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+          (let* ((current (settings-model settings))
+                 (initial (or (position current models :test #'string=) 0))
+                 (chosen (ui-choose-list ui "Select model index" "" models
+                                         :initial initial)))
+            (cond
+              ((null chosen)
+               (ui-info ui "Keeping model ~A."
+                        (or (settings-model settings) "(none)")))
+              (t
+               (let ((model (select-provider-model-by-index
+                             settings provider (1+ chosen))))
+                 (ui-info ui "Selected model ~A." model))))))
+         ((interactive-stream-p *standard-input*)
+          (let* ((current (settings-model settings))
+                 (initial (or (position current models :test #'string=) 0))
+                 (line (ui-read-line
+                        ui
+                        :prompt (format nil "Select model index [1-~D] (current: ~D, Enter keeps): "
+                                        (length models) (1+ initial)))))
+            (cond
+              ((and (stringp line)
+                    (not (string-empty-p (trim-string line))))
+               (let ((index (parse-model-index line (length models))))
+                 (if index
+                     (let ((model (select-provider-model-by-index
+                                   settings provider index)))
+                       (ui-info ui "Selected model ~A." model))
+                     (ui-warning ui "Keeping model ~A (invalid index ~S)."
+                                 (or (settings-model settings) "(none)")
+                                 (trim-string line)))))
+              (t
+               (ui-info ui "Keeping model ~A."
+                        (or (settings-model settings) "(none)"))))))
+         (t
+          (let ((current (settings-model settings)))
+            (unless (member current models :test #'string=)
+              (select-settings-model settings (first models))
+              (ui-info ui "Selected model ~A." (settings-model settings))))))))
     (refresh-ui-status runtime)
     (when (and announce-ready (settings-model settings))
       (ui-info ui "MODEL READY."))
     (settings-model-line settings)))
+
+(defun choose-login-thinking-level (runtime)
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime))
+         (options '("low" "high" "max"))
+         (current (settings-thinking settings)))
+    (cond
+      ((and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+       (let* ((initial (or (position current options :test #'string=) 0))
+              (chosen (ui-choose-list ui "Select thinking level" "" options
+                                      :initial initial)))
+         (when chosen
+           (let ((level (nth chosen options)))
+             (set-settings-thinking settings level)
+             (refresh-system-prompt runtime)
+             (ui-info ui "Thinking level: ~A." level)))))
+      ((interactive-stream-p *standard-input*)
+       (let ((line (ui-read-line
+                    ui
+                    :prompt (format nil "Thinking level [~{~A~^/~}] (current: ~A, Enter keeps): "
+                                    options current))))
+         (when (and (stringp line)
+                    (not (string-empty-p (trim-string line))))
+           (let ((value (string-downcase (trim-string line))))
+             (if (member value options :test #'string=)
+                 (progn
+                   (set-settings-thinking settings value)
+                   (refresh-system-prompt runtime)
+                   (ui-info ui "Thinking level: ~A." value))
+                 (ui-warning ui "Keeping thinking level ~A (invalid value ~S)."
+                             current (trim-string line))))))))
+    (refresh-ui-status runtime)))
+
+(defun choose-login-compute-speed (runtime)
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime))
+         (options '("standard" "fast" "ultrafast"))
+         (current (settings-speed-label settings)))
+    (cond
+      ((and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+       (let* ((initial (or (position current options :test #'string=) 0))
+              (chosen (ui-choose-list ui "Select compute speed" "" options
+                                      :initial initial)))
+         (when chosen
+           (let ((speed (nth chosen options)))
+             (set-settings-speed settings speed)
+             (refresh-system-prompt runtime)
+             (ui-info ui "Compute speed: ~A." speed)))))
+      ((interactive-stream-p *standard-input*)
+       (let ((line (ui-read-line
+                    ui
+                    :prompt (format nil "Compute speed [~{~A~^/~}] (current: ~A, Enter keeps): "
+                                    options current))))
+         (when (and (stringp line)
+                    (not (string-empty-p (trim-string line))))
+           (let ((value (string-downcase (trim-string line))))
+             (if (member value options :test #'string=)
+                 (progn
+                   (set-settings-speed settings value)
+                   (refresh-system-prompt runtime)
+                   (ui-info ui "Compute speed: ~A." value))
+                 (ui-warning ui "Keeping compute speed ~A (invalid value ~S)."
+                             current (trim-string line))))))))
+    (refresh-ui-status runtime)))
+
+(defun complete-login-selections (runtime provider)
+  "Finish the login flow by letting the user pick model, thinking, and speed."
+  (let ((ui (runtime-ui runtime)))
+    (choose-provider-model runtime provider :announce-ready nil)
+    (choose-login-thinking-level runtime)
+    (choose-login-compute-speed runtime)
+    (refresh-ui-status runtime)
+    (when (settings-model (runtime-settings runtime))
+      (ui-info ui "MODEL READY."))
+    (settings-model-line (runtime-settings runtime))))
 
 (defun login-provider-and-choose-model (runtime provider key)
   (let* ((ui (runtime-ui runtime))
@@ -867,7 +963,7 @@
              (provider-name provider)
              (uiop:native-namestring (settings-credentials-path settings)))
     (ui-info ui "Fetching Model Index...")
-    (choose-provider-model runtime provider :announce-ready t)))
+    (complete-login-selections runtime provider)))
 
 (defun reload-runtime (runtime)
   (let* ((cli (runtime-cli runtime))
@@ -1212,6 +1308,16 @@
                 (recompute-ui-after-settings runtime "thinking")
                 (ui-info ui "~A" message))))
            nil)
+          ((string= command "capabilities")
+           (let* ((capabilities (settings-model-capabilities settings))
+                  (enabled-tools
+                    (mapcar #'tool-name (active-tools settings))))
+             (ui-info ui "Model ~A/~A capabilities: ~{~A~^, ~}."
+                      (settings-provider-name settings)
+                      (or (settings-model settings) "(no model)")
+                      (mapcar #'capability-keyword-name capabilities))
+             (ui-info ui "Enabled tools: ~{~A~^, ~}." enabled-tools))
+           nil)
           ((string= command "context")
            (cond
              ((string-empty-p arguments)
@@ -1251,7 +1357,7 @@
                        (ui-info ui "~A (~A) does not require an API key; listing models."
                                 (provider-label provider) (provider-name provider))
                        (ui-info ui "Fetching Model Index...")
-                       (choose-provider-model runtime provider :announce-ready t))
+                       (complete-login-selections runtime provider))
                       (t
                        (when (string-empty-p key)
                          (let ((line (ui-read-line

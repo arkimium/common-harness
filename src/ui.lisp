@@ -33,6 +33,8 @@
   terminal-state
   width
   height
+  last-size-check
+  resize-clear-p
   context-used
   session-cost
   input
@@ -73,6 +75,8 @@
            :terminal-state nil
            :width 80
            :height 24
+           :last-size-check 0
+           :resize-clear-p nil
            :context-used 0
            :session-cost nil
            :input ""
@@ -161,6 +165,11 @@
       text))
 
 (defun ui-write-raw (ui text)
+  #+(and sbcl win32)
+  (when (and (windows-console-active-p)
+             (eq (ui-stream ui) *standard-output*)
+             (windows-console-write text))
+    (return-from ui-write-raw nil))
   (write-string text (ui-stream ui))
   (finish-output (ui-stream ui)))
 
@@ -240,6 +249,9 @@
 
 (defun terminal-size ()
   (let ((parsed nil))
+    #+(and sbcl win32)
+    (setf parsed (windows-console-terminal-size))
+    #+(and sbcl (not win32))
     (when (and (unix-p) (find-executable "stty"))
       (handler-case
           (let ((output (uiop:run-program "stty size < /dev/tty"
@@ -265,6 +277,22 @@
                           80)))
          (cons (max 6 rows) (max 20 columns)))))))
 
+(defun ui-sync-terminal-size (ui &key (force nil))
+  "Refresh UI width/height from the terminal. Returns true when size changed."
+  (when (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+    (let* ((now (get-internal-real-time))
+           (interval (* (if (windows-p) 0.05 0.2)
+                        internal-time-units-per-second)))
+      (when (or force (> (- now (ui-last-size-check ui)) interval))
+        (setf (ui-last-size-check ui) now)
+        (let ((size (terminal-size)))
+          (unless (and (= (car size) (ui-height ui))
+                       (= (cdr size) (ui-width ui)))
+            (setf (ui-height ui) (car size)
+                  (ui-width ui) (cdr size)
+                  (ui-resize-clear-p ui) t)
+            t))))))
+
 #+(and sbcl (not win32))
 (defun terminal-raw-enter ()
   (handler-case
@@ -286,7 +314,15 @@
         (sb-posix:tcsetattr 0 sb-posix:tcsanow state)
       (error () nil))))
 
-#-(and sbcl (not win32))
+#+(and sbcl win32)
+(defun terminal-raw-enter ()
+  (windows-console-raw-enter))
+
+#+(and sbcl win32)
+(defun terminal-raw-leave (state)
+  (windows-console-raw-leave state))
+
+#-sbcl
 (defun terminal-raw-enter ()
   (when (and (unix-p) (find-executable "stty"))
     (handler-case
@@ -305,7 +341,7 @@
             saved))
       (error () nil))))
 
-#-(and sbcl (not win32))
+#-sbcl
 (defun terminal-raw-leave (state)
   (when (and state (unix-p) (find-executable "stty"))
     (handler-case
@@ -322,13 +358,14 @@
 
 (defun ui-enter-fullscreen (ui)
   (when (ui-fullscreen-capable-p ui)
-    (let ((size (terminal-size)))
-      (setf (ui-height ui) (car size)
-            (ui-width ui) (cdr size)))
-    (setf (ui-fullscreen-p ui) t)
     (let ((state (terminal-raw-enter)))
       (setf (ui-terminal-state ui) state
             (ui-raw-mode-p ui) (not (null state))))
+    (let ((size (terminal-size)))
+      (setf (ui-height ui) (car size)
+            (ui-width ui) (cdr size)
+            (ui-last-size-check ui) (get-internal-real-time)))
+    (setf (ui-fullscreen-p ui) t)
     (clear-pending-input)
     (ui-write-raw ui (format nil "~C[?1049h~C[2J~C[H~C[?25l"
                              #\Escape #\Escape #\Escape #\Escape))
@@ -696,6 +733,7 @@
 (defun ui-status-parts (ui)
   "Return (values left right) for the bottom info bar."
   (let* ((settings (ui-settings ui))
+         (provider-object (settings-provider settings))
          (provider (settings-provider-name settings))
          (model (or (settings-model settings) "(no model)"))
          (used (or (ui-context-used ui) 0))
@@ -706,9 +744,12 @@
                                (ui-fullscreen-p ui)
                                (settings-terminal-progress settings))
                           "● " ""))
-         (left (format nil "~A~A/~A • ~A • ~A"
-                       busy-prefix provider model
-                       (settings-thinking settings) speed))
+         (left (if (and provider-object
+                        (not (provider-authorized-p provider-object)))
+                   "not logged in • run /login to get started"
+                   (format nil "~A~A/~A • ~A • ~A"
+                           busy-prefix provider model
+                           (settings-thinking settings) speed)))
          (right (format nil "~A/~A ~A"
                         (format-compact-tokens used)
                         (format-compact-tokens limit)
@@ -1050,26 +1091,40 @@
 
 (defun stdin-ready-p (timeout)
   "Non-destructive readiness check for standard input. Check SBCL's buffered
-input first, then use the fd readiness syscall for raw TTY descriptors."
+input first, then use the fd readiness syscall (POSIX) or console input
+records (Windows raw mode)."
   (or (not (null *pending-input-chars*))
+      #+(and sbcl win32)
+      (when (windows-console-ready-p timeout)
+        t)
       (listen *standard-input*)
       #+(and sbcl (not win32))
       (handler-case
           (let ((fd (sb-sys:fd-stream-fd *standard-input*)))
             (not (null (sb-sys:wait-until-fd-usable fd :input timeout))))
         (error () nil))
-      #-(and sbcl (not win32))
+      #-sbcl
       nil))
 
 (defun ui-char-available-p ()
   (stdin-ready-p 0))
 
-(defun ui-read-raw-char (ui seconds)
-  (declare (ignore ui))
+(defun windows-console-raw-active-p ()
+  #+(and sbcl win32) (windows-console-active-p)
+  #-(and sbcl win32) nil)
+
+(defun read-stdin-char (seconds)
+  "Read one character from standard input, using the Windows raw console
+queue when active. SECONDS is the readiness wait timeout."
   (or (dequeue-input-char)
       (when (stdin-ready-p (or seconds 0))
         (or (dequeue-input-char)
-            (read-char *standard-input* nil nil)))))
+            (unless (windows-console-raw-active-p)
+              (read-char *standard-input* nil nil))))))
+
+(defun ui-read-raw-char (ui seconds)
+  (declare (ignore ui))
+  (read-stdin-char seconds))
 
 (defun ui-read-escape-event (ui)
   (let ((next (or (dequeue-input-char)
@@ -1138,10 +1193,16 @@ input first, then use the fd readiness syscall for raw TTY descriptors."
 (defun ui-read-key-event (ui)
   (loop
     (let ((character (or (dequeue-input-char)
-                         (when (stdin-ready-p 0.05)
-                           (read-char *standard-input* nil :eof)))))
+                         (unless (windows-console-raw-active-p)
+                           (when (stdin-ready-p 0.05)
+                             (read-char *standard-input* nil :eof)))
+                         (when (windows-console-raw-active-p)
+                           (when (stdin-ready-p 0.05)
+                             (dequeue-input-char))))))
       (cond
         ((null character)
+         (when (ui-sync-terminal-size ui)
+           (ui-render ui))
          (when *ui-idle-hook*
            (funcall *ui-idle-hook*)))
         (t
@@ -1689,8 +1750,11 @@ otherwise uses canonical read-line."
 
 (defun ui-render (ui)
   (when (and (ui-fullscreen-p ui) (not (ui-rendering-p ui)))
-    (let ((*print-pretty* nil))
-      (setf (ui-rendering-p ui) t)
+    (ui-sync-terminal-size ui)
+    (let ((*print-pretty* nil)
+          (resized (ui-resize-clear-p ui)))
+      (setf (ui-resize-clear-p ui) nil
+            (ui-rendering-p ui) t)
       (unwind-protect
            (let* ((height (max 6 (ui-height ui)))
                   (width (max 20 (ui-width ui)))
@@ -1745,6 +1809,8 @@ otherwise uses canonical read-line."
                  (when modal-lines
                    (setf rows (ui-overlay-lines rows modal-lines width))))
                (let ((out (make-string-output-stream)))
+                 (when resized
+                   (write-string (format nil "~C[2J~C[H" #\Escape #\Escape) out))
                  (write-string (format nil "~C[H" #\Escape) out)
                  (loop for row in rows
                        for row-number from 1

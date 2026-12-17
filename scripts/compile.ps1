@@ -19,7 +19,9 @@ if (-not (Test-Path $envFile)) {
 $cfg = Read-PlatformEnv -Path $envFile
 $sbclPath = $Sbcl
 if (-not $sbclPath) { $sbclPath = $cfg["COMMON_HARNESS_SBCL"] }
-if (-not $sbclPath) { $sbclPath = Resolve-SbclPath -Requested "" }
+if (-not $sbclPath -or -not (Test-Path -LiteralPath $sbclPath)) {
+    $sbclPath = Resolve-SbclPath -Requested $Sbcl
+}
 
 & $sbclPath --script (Join-Path $PSScriptRoot "compile.lisp")
 if ($LASTEXITCODE -ne 0) {

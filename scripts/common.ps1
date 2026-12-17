@@ -68,20 +68,124 @@ function Get-CommonHarnessVersion {
     throw "Could not read +version+ from $settings"
 }
 
-function Resolve-SbclPath {
+function Update-SessionPath {
+    $parts = @()
+    foreach ($source in @($env:Path, [Environment]::GetEnvironmentVariable("Path", "Machine"), [Environment]::GetEnvironmentVariable("Path", "User"))) {
+        if ($source) {
+            foreach ($entry in ($source -split ';')) {
+                if ($entry -and ($entry.Trim() -ne "")) { $parts += $entry.Trim() }
+            }
+        }
+    }
+    $known = @()
+    if ($env:LOCALAPPDATA) { $known += (Join-Path $env:LOCALAPPDATA "Programs\sbcl") }
+    if ($env:USERPROFILE) { $known += (Join-Path $env:USERPROFILE "scoop\shims") }
+    $known += "C:\Program Files\Steel Bank Common Lisp"
+    $known += "C:\ProgramData\chocolatey\bin"
+    foreach ($entry in $known) {
+        if ((Test-Path -LiteralPath $entry) -and ($parts -notcontains $entry)) {
+            $parts += $entry
+        }
+    }
+    $env:Path = ($parts | Select-Object -Unique) -join ';'
+}
+
+function Find-SbclPath {
     param([string]$Requested)
     $candidate = $Requested
     if (-not $candidate) { $candidate = $env:COMMON_HARNESS_SBCL }
     if (-not $candidate) { $candidate = $env:SBCL }
     if (-not $candidate) { $candidate = "sbcl" }
-    $cmd = Get-Command $candidate -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $cmd) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+
+    if ($candidate -match '[\\/]' -or $candidate -match '\.exe$') {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+        if (-not $Requested -and $env:Path) {
+            $withoutExt = $candidate -replace '\.exe$', ''
+            foreach ($entry in ($env:Path -split ';')) {
+                if (-not $entry) { continue }
+                foreach ($name in @($candidate, ($withoutExt + ".exe"))) {
+                    $probe = Join-Path $entry $name
+                    if (Test-Path -LiteralPath $probe -PathType Leaf) {
+                        return (Resolve-Path -LiteralPath $probe).Path
+                    }
+                }
+            }
+        }
+        return ""
     }
-    if (-not $cmd) {
-        throw "SBCL not found ($candidate). Install SBCL 2.x or pass -Sbcl PATH."
+
+    foreach ($name in @($candidate, ($candidate + ".exe"))) {
+        $cmd = @(Get-Command $name -CommandType Application -ErrorAction SilentlyContinue)
+        if ($cmd.Count -eq 0) { $cmd = @(Get-Command $name -ErrorAction SilentlyContinue) }
+        if ($cmd.Count -gt 0) { return (Get-CommandPath $cmd[0]) }
     }
-    return Get-CommandPath $cmd
+
+    $fallbacks = @()
+    if ($env:LOCALAPPDATA) {
+        $fallbacks += (Join-Path $env:LOCALAPPDATA "Programs\sbcl\sbcl.exe")
+    }
+    $fallbacks += "C:\Program Files\Steel Bank Common Lisp\sbcl.exe"
+    if ($env:USERPROFILE) {
+        $fallbacks += (Join-Path $env:USERPROFILE "scoop\shims\sbcl.exe")
+    }
+    foreach ($probe in $fallbacks) {
+        if (Test-Path -LiteralPath $probe -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $probe).Path
+        }
+    }
+    return ""
+}
+
+function Find-CurlPath {
+    foreach ($name in @("curl.exe", "curl")) {
+        $cmd = @(Get-Command $name -CommandType Application -ErrorAction SilentlyContinue)
+        if ($cmd.Count -gt 0) { return (Get-CommandPath $cmd[0]) }
+    }
+    if ($env:SystemRoot) {
+        $systemCurl = Join-Path $env:SystemRoot "System32\curl.exe"
+        if (Test-Path -LiteralPath $systemCurl -PathType Leaf) {
+            return $systemCurl
+        }
+    }
+    return ""
+}
+
+function Resolve-SbclPath {
+    param([string]$Requested, [switch]$NoInstall)
+    $candidate = $Requested
+    if (-not $candidate) { $candidate = $env:COMMON_HARNESS_SBCL }
+    if (-not $candidate) { $candidate = $env:SBCL }
+    if (-not $candidate) { $candidate = "sbcl" }
+    $found = Find-SbclPath -Requested $Requested
+    if ($found) { return $found }
+    $skipInstall = $NoInstall -or ($env:COMMON_HARNESS_NO_INSTALL_DEPS -eq "1")
+    if (-not $skipInstall) {
+        $installer = Join-Path $PSScriptRoot "install-deps.ps1"
+        if (Test-Path -LiteralPath $installer) {
+            & $installer -Sbcl $candidate
+            $found = Find-SbclPath -Requested $Requested
+            if ($found) { return $found }
+        }
+    }
+    throw "SBCL not found ($candidate). Install SBCL 2.x or pass -Sbcl PATH."
+}
+
+function Resolve-CurlPath {
+    param([switch]$NoInstall)
+    $found = Find-CurlPath
+    if ($found) { return $found }
+    $skipInstall = $NoInstall -or ($env:COMMON_HARNESS_NO_INSTALL_DEPS -eq "1")
+    if (-not $skipInstall) {
+        $installer = Join-Path $PSScriptRoot "install-deps.ps1"
+        if (Test-Path -LiteralPath $installer) {
+            & $installer
+            $found = Find-CurlPath
+            if ($found) { return $found }
+        }
+    }
+    throw "curl not found in PATH. curl is required at runtime."
 }
 
 function Get-CommandPath {

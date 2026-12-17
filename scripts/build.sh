@@ -50,7 +50,7 @@ if [ "$CLEAN" -eq 1 ]; then
   rm -rf "$ROOT_DIR/dist" "$ROOT_DIR/build"
 fi
 
-"$SCRIPT_DIR/config.sh" >/dev/null
+"$SCRIPT_DIR/config.sh"
 . "$ROOT_DIR/build/platform.env"
 
 "$SCRIPT_DIR/compile.sh"
