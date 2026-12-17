@@ -4,11 +4,18 @@
 ;;;; targets SBCL, which runs on Linux, macOS, Windows, and the BSDs across
 ;;;; x86, x86-64, arm, arm64, ppc64, riscv64, and loongarch64.
 
-(defun operating-system-name ()
-  (let ((name (string-downcase (string (or (uiop:operating-system) :unknown)))))
+(defun normalize-operating-system-name (value)
+  (let ((name (string-downcase (string (or value :unknown)))))
     (cond
       ((string= name "darwin") "macos")
+      ((member name '("win" "win32" "win64" "windows" "windows_nt"
+                      "windows-nt" "msdos")
+               :test #'string=)
+       "windows")
       (t name))))
+
+(defun operating-system-name ()
+  (normalize-operating-system-name (uiop:operating-system)))
 
 (defun architecture-name ()
   (let ((name (string-downcase (string (or (uiop:architecture) :unknown)))))
