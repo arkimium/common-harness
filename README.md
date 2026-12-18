@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.4 - NASCENSE-3** is a coding-agent harness written in
+**Common Harness v0.0.4-patch1 - NASCENSE-3** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -36,6 +36,13 @@ SBCL, ASDF/UIOP, and optional system tools.
 - **Self-update**: `/update` downloads the matching GitHub release archive
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation.
+
+### What's new in v0.0.4-patch1 (NASCENSE-3)
+
+- Windows `/update` replaces the running `cm.exe` by renaming the old image
+  aside before moving the new binary into place, restoring it on failure.
+- `-patchN` tags publish as stable GitHub releases so `/update` and the
+  installers resolve them as the latest release.
 
 ### What's new in v0.0.4 (NASCENSE-3)
 
@@ -80,7 +87,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.4 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.4-patch1 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -90,7 +97,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.4 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.4-patch1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -135,7 +142,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.4 - NASCENSE-3
+./dist/cm --version           # Common Harness v0.0.4-patch1 - NASCENSE-3
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -516,8 +523,8 @@ sensitive source and tool output.
   where sid no longer ships SBCL). Each archive is validated to contain only
   the binary, `skills/`, and `settings.json` before publishing;
   `scripts/install-release.sh`/`.ps1` select the matching asset and verify
-  checksums. Pre-release tags are published as GitHub pre-releases with
-  `--latest=false`.
+  checksums. Pre-release tags (for example `-rcN`) are published as GitHub
+  pre-releases with `--latest=false`; `-patchN` releases are stable latest.
 - Windows console support uses Win32 APIs for raw key input, UTF-16 output,
   terminal sizing/resize, and VT processing, so live completion and popups
   work there too. Optional `rg` is recommended; otherwise Windows `grep` uses

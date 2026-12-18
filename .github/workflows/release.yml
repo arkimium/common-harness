@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to rebuild/publish (for example v0.0.4)"
+        description: "Release tag to rebuild/publish (for example v0.0.4-patch1)"
         required: true
         type: string
 
@@ -212,8 +212,11 @@ jobs:
             exit 1
           fi
           prerelease=0
-          if [ -n "$version" ] && [ "${version#*-}" != "$version" ]; then
-            prerelease=1
+          if [ -n "$version" ]; then
+            case "$version" in
+              *-patch*) prerelease=0 ;;
+              *-*) prerelease=1 ;;
+            esac
           fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
