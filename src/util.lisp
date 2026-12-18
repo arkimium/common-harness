@@ -241,6 +241,24 @@
 (defun expand-directory (path)
   (uiop:ensure-directory-pathname (expand-path path)))
 
+(defun runtime-temporary-directory ()
+  "Resolve the host temporary directory at runtime.
+UIOP caches *temporary-directory* during a build, which can bake the
+builder's temp path into a saved executable; saved binaries must re-read the
+current environment instead."
+  (flet ((configured-directory (value)
+           (let ((trimmed (and value (trim-string value))))
+             (when (and trimmed (not (string-empty-p trimmed)))
+               (expand-directory trimmed)))))
+    (or (configured-directory (getenv-any '("TMPDIR" "TEMP" "TMP")))
+        #+windows
+        (let ((local (configured-directory (uiop:getenv "LOCALAPPDATA"))))
+          (when local
+            (expand-directory (merge-pathnames "Temp/" local))))
+        #-windows
+        (configured-directory "/tmp")
+        (uiop:temporary-directory))))
+
 (defun ensure-parent-directories (path)
   (ensure-directories-exist path))
 

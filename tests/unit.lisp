@@ -27,7 +27,7 @@
           (merge-pathnames
            (format nil "common-harness-unit-~D-~D/"
                    (get-universal-time) (random 1000000))
-           (uiop:temporary-directory))))
+           (runtime-temporary-directory))))
     (ensure-directories-exist directory)
     (uiop:ensure-directory-pathname directory)))
 
@@ -612,11 +612,33 @@ SECRET_SKILL_TOKEN
         (setf (settings-theme settings) "ocean")
         (check-equal "1;34" (ui-theme-style ui2 :accent) "ocean theme accent")
         (setf (settings-theme settings) "mono")
-        (check-equal "" (ui-theme-style ui2 :accent) "mono theme has no color")))))
+        (check-equal "" (ui-theme-style ui2 :accent) "mono theme has no color")))
+  (let* ((settings (load-settings :settings-path path))
+         (ui (make-ui settings :stream (make-string-output-stream)))
+         (runtime (make-runtime :settings settings
+                                :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system ""
+                                :messages nil)))
+    (reset-runtime-usage runtime)
+    (refresh-ui-status runtime)
+    (multiple-value-bind (left right) (ui-status-parts ui)
+      (declare (ignore left))
+      (ok (string-empty-p right)
+          "keyless provider hides usage before login"))
+    (setf (runtime-logged-in-provider runtime) "mocked")
+    (reset-runtime-usage runtime)
+    (refresh-ui-status runtime)
+    (multiple-value-bind (left right) (ui-status-parts ui)
+      (declare (ignore left))
+      (ok (search "0/128K $0.000000" right)
+          "login initializes usage counters to zero")))))
 
 (defun platform-tests ()
   (format t "~%-- Platform helpers --~%")
   (ok (stringp (operating-system-name)) "operating system detected")
+  (ok (uiop:directory-exists-p (runtime-temporary-directory))
+      "runtime temporary directory resolves to an existing directory")
   (check-equal "windows" (normalize-operating-system-name :win)
                "win OS alias normalizes to windows")
   (check-equal "windows" (normalize-operating-system-name :win32)
@@ -861,8 +883,12 @@ SECRET_SKILL_TOKEN
       (clear-pending-input)
       (dolist (character (coerce (format nil "sk-dialog-key~%3~%2~%") 'list))
         (queue-input-char character))
-      (unwind-protect
+       (unwind-protect
            (progn
+             (multiple-value-bind (left right) (ui-status-parts ui)
+               (declare (ignore left))
+               (ok (string-empty-p right)
+                   "login dialog hides usage before login"))
              (handle-command runtime "/login lab")
              (check-equal "sk-dialog-key"
                           (provider-api-key
@@ -871,7 +897,11 @@ SECRET_SKILL_TOKEN
              (check-equal "max" (settings-thinking settings)
                           "login dialog selects thinking level")
              (check-equal "fast" (settings-speed-label settings)
-                          "login dialog selects compute speed"))
+                          "login dialog selects compute speed")
+             (multiple-value-bind (left right) (ui-status-parts ui)
+               (declare (ignore left))
+               (ok (search "0/128K $0.000000" right)
+                   "login dialog initializes usage counters to zero")))
         (clear-pending-input))))
   (labels ((make-login-runtime (path provider)
              (write-json-file
@@ -1554,11 +1584,13 @@ SECRET_SKILL_TOKEN
            (ui (make-ui settings)))
       (setf (ui-context-used ui) 0
             (ui-session-cost ui) 0.0d0)
-      (let ((line (ui-status-line ui)))
-        (ok (search "not logged in • run /login to get started" line)
+      (multiple-value-bind (left right) (ui-status-parts ui)
+        (ok (search "not logged in • run /login to get started" left)
             "bottom bar shows logged-out hint")
-        (ok (not (search "locked/locked-model" line))
-            "bottom bar hides model info when logged out")))))
+        (ok (not (search "locked/locked-model" left))
+            "bottom bar hides model info when logged out")
+        (ok (string-empty-p right)
+            "bottom bar hides usage when logged out")))))
 
 (defun update-tests (root)
   (format t "~%-- Update and copyright --~%")
@@ -1632,6 +1664,26 @@ SECRET_SKILL_TOKEN
                      "update applies newer release")
         (ok (search "mock update applied" (get-output-stream-string stream))
             "update applier output")))
+    (let* ((stream (make-string-output-stream))
+           (ui (make-ui settings :stream stream))
+           (current-release (list :version +version+
+                                  :tag (concat "v" +version+)
+                                  :name +release-name+
+                                  :html-url "https://example.test/release"
+                                  :tarball-url nil :zipball-url nil :assets nil))
+           (*release-fetcher* (lambda () current-release))
+           (applied nil)
+           (*update-applier* (lambda (release)
+                               (setf applied (getf release :version))
+                               "mock forced reinstall")))
+      (check-equal :updated (update-common-harness ui :force t)
+                   "force update reapplies current release")
+      (check-equal +version+ applied "force update invokes applier")
+      (let ((text (get-output-stream-string stream)))
+        (ok (search "reinstalling" text)
+            "force update announces reinstall")
+        (ok (search "mock forced reinstall" text)
+            "force update output")))
     (let* ((stream (make-string-output-stream))
            (ui (make-ui settings :stream stream))
            (release (list :version "0.1.0" :tag "v0.1.0"

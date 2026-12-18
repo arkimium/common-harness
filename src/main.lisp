@@ -148,6 +148,7 @@
   system
   cli
   session-name
+  logged-in-provider
   interactive-p
   cost-total
   cost-available-p
@@ -168,6 +169,17 @@
         (when (runtime-cost-available-p runtime)
           (or (runtime-cost-total runtime) 0.0d0))
         0.0d0)))
+
+(defun runtime-usage-visible-p (runtime)
+  "True when the current provider has a completed login for usage display."
+  (let* ((settings (runtime-settings runtime))
+         (provider (settings-provider settings))
+         (provider-name (settings-provider-name settings)))
+    (and provider
+         (or (member (provider-credential-source provider) '(:stored :env))
+             (and (stringp (runtime-logged-in-provider runtime))
+                  (string= (runtime-logged-in-provider runtime)
+                           provider-name))))))
 
 (defun reset-runtime-usage (runtime)
   "Reset displayed session usage counters to zero."
@@ -191,7 +203,9 @@
                 (estimate-context-tokens (runtime-system runtime)
                                          (runtime-messages runtime)))
             (ui-session-cost ui)
-            (runtime-display-cost runtime))
+            (runtime-display-cost runtime)
+            (ui-usage-visible-p ui)
+            (runtime-usage-visible-p runtime))
       (ui-render ui))))
 
 (defun record-usage (runtime usage)
@@ -365,6 +379,12 @@
          (ui (make-ui settings))
          (system (make-system-prompt settings skills))
          (history (load-prompt-history settings))
+         (initial-provider (settings-provider settings))
+         (initial-login
+           (when (and initial-provider
+                      (member (provider-credential-source initial-provider)
+                              '(:stored :env)))
+             (settings-provider-name settings)))
          (runtime (make-runtime :settings settings
                                 :skills skills
                                 :ui ui
@@ -372,6 +392,7 @@
                                 :system system
                                 :cli cli
                                 :session-name nil
+                                :logged-in-provider initial-login
                                 :interactive-p nil
                                 :cost-total 0.0d0
                                 :cost-available-p nil
@@ -1018,6 +1039,7 @@
         (choose-provider-model runtime provider :announce-ready nil))
     (choose-login-thinking-level runtime)
     (choose-login-compute-speed runtime)
+    (setf (runtime-logged-in-provider runtime) (provider-name provider))
     (reset-runtime-usage runtime)
     (refresh-ui-status runtime)
     (when (settings-model settings)
@@ -1196,7 +1218,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            (merge-pathnames
             (format nil "common-harness-restart-~D-~D.json"
                     (get-universal-time) (random 1000000))
-            (uiop:temporary-directory))))
+            (runtime-temporary-directory))))
     (write-settings-file
      path
      (session-to-json (runtime-settings runtime)
@@ -1566,6 +1588,10 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
              (multiple-value-bind (provider had-key env-key)
                  (logout-settings-provider settings target)
                (setf (provider-models provider) nil)
+               (when (and (stringp (runtime-logged-in-provider runtime))
+                          (string= (runtime-logged-in-provider runtime)
+                                   (provider-name provider)))
+                 (setf (runtime-logged-in-provider runtime) nil))
                (if had-key
                    (ui-info ui "Logged out of ~A." (provider-label provider))
                    (ui-info ui "No stored login for ~A." (provider-label provider)))
@@ -1754,17 +1780,19 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
           ((string= command "copyright")
            (ui-write ui "~A~%" +copyright-text+)
            nil)
-          ((string= command "update")
-           (let ((mode (string-downcase (trim-string arguments))))
-             (cond
-               ((string-empty-p mode)
-                (update-common-harness ui))
-               ((string= mode "check")
-                (update-common-harness ui :check-only t))
-               (t
-                (error 'common-harness-error
-                       :message "Use /update or /update check."))))
-           nil)
+           ((string= command "update")
+            (let ((mode (string-downcase (trim-string arguments))))
+              (cond
+                ((string-empty-p mode)
+                 (update-common-harness ui))
+                ((string= mode "check")
+                 (update-common-harness ui :check-only t))
+                ((string= mode "force")
+                 (update-common-harness ui :force t))
+                (t
+                 (error 'common-harness-error
+                        :message "Use /update, /update check, or /update force."))))
+            nil)
           ((string= command "restart")
            (setf (runtime-restart-file runtime)
                  (save-restart-snapshot runtime)

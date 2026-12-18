@@ -1140,7 +1140,7 @@ thread so timeouts also work on macOS and Windows."
           (merge-pathnames
            (format nil "common-harness-doc-~D-~D/"
                    (get-universal-time) (random 1000000))
-           (uiop:temporary-directory))))
+           (runtime-temporary-directory))))
     (ensure-directories-exist directory)
     (unwind-protect
          (progn

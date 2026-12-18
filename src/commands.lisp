@@ -83,7 +83,7 @@
                        :usage "/copyright"
                        :description "show copyright and license notice")
    (make-slash-command :name "update"
-                       :usage "/update [check]"
+                       :usage "/update [check|force]"
                        :description "check GitHub for a newer release and update")
    (make-slash-command :name "restart"
                        :usage "/restart"

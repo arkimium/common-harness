@@ -37,6 +37,7 @@
   resize-clear-p
   context-used
   session-cost
+  usage-visible-p
   input
   input-cursor
   input-label
@@ -80,6 +81,7 @@
            :resize-clear-p nil
            :context-used 0
            :session-cost nil
+           :usage-visible-p t
            :input ""
            :input-cursor 0
            :input-label nil
@@ -964,13 +966,14 @@
                                (settings-terminal-progress settings))
                           "● " ""))
          (authorized (and provider-object
-                          (provider-authorized-p provider-object)))
+                           (provider-authorized-p provider-object)))
+         (show-usage (and authorized (ui-usage-visible-p ui)))
          (left (if (not authorized)
                    "not logged in • run /login to get started"
                    (format nil "~A~A/~A • ~A • ~A"
                            busy-prefix provider model
                            (settings-thinking settings) speed)))
-         (right (if authorized
+         (right (if show-usage
                     (format nil "~A/~A ~A"
                             (format-compact-tokens used)
                             (format-compact-tokens limit)

@@ -417,7 +417,7 @@ executable, but it can rename it before placing the new image in its place."
     (format nil "common-harness-update-~A-~D/"
             (or (getf release :version) "new")
             (get-universal-time))
-    (uiop:temporary-directory))))
+    (runtime-temporary-directory))))
 
 (defun update-source-checkout (source-root tarball-url zipball-url
                                &key archive on-progress)
@@ -440,6 +440,11 @@ executable, but it can rename it before placing the new image in its place."
                              (merge-pathnames
                               (format nil "source.~A" extension) temporary)))
            (extract-directory (merge-pathnames "extract/" temporary)))
+      (when (uiop:directory-exists-p extract-directory)
+        (ignore-errors
+          (uiop:delete-directory-tree extract-directory
+                                      :validate t
+                                      :if-does-not-exist :ignore)))
       (ensure-directories-exist extract-directory)
       (unless archive
         (download-file archive-url archive-path :on-progress on-progress))
@@ -525,7 +530,7 @@ executable, but it can rename it before placing the new image in its place."
     (cond
       ((and executable asset)
        (let* ((archive-path
-                (or archive
+                (or (and archive (probe-file archive))
                     (let ((path (merge-pathnames
                                  (format nil "update.~A"
                                          (if (string-suffix-p
@@ -538,6 +543,11 @@ executable, but it can rename it before placing the new image in its place."
                                      :total-size (getf asset :size))
                       path)))
               (extract-directory (merge-pathnames "extract/" temporary)))
+         (when (uiop:directory-exists-p extract-directory)
+           (ignore-errors
+             (uiop:delete-directory-tree extract-directory
+                                         :validate t
+                                         :if-does-not-exist :ignore)))
          (ensure-directories-exist extract-directory)
          (extract-archive archive-path extract-directory)
          (let ((new-binary (find-release-binary extract-directory)))
@@ -632,14 +642,17 @@ executable, but it can rename it before placing the new image in its place."
       (ui-info ui "~A" message)
       :updated)))
 
-(defun update-common-harness (ui &key check-only)
+(defun update-common-harness (ui &key check-only force)
   "Check the upstream GitHub release and update when a newer version exists.
-Returns :current, :available, or :updated."
+When FORCE is true, reinstall the latest release even if it equals the
+current version. Returns :current, :available, or :updated."
   (let ((staged (and (not check-only) *staged-update*)))
     (when (and staged
                (let ((version (getf (getf staged :release) :version)))
                  (and (stringp version)
-                      (> (compare-versions version +version+) 0))))
+                      (let ((comparison (compare-versions version +version+)))
+                        (or (> comparison 0)
+                            (and force (>= comparison 0)))))))
       (return-from update-common-harness (apply-staged-update ui))))
   (let* ((release (latest-release))
          (latest (getf release :version)))
@@ -647,34 +660,45 @@ Returns :current, :available, or :updated."
       (error 'common-harness-error
              :message "GitHub release did not include a version tag."))
     (let ((comparison (compare-versions latest +version+)))
-      (cond
-        ((<= comparison 0)
-         (ui-info ui "Common Harness v~A · latest v~A · up to date"
-                  +version+ latest)
-         :current)
-        (t
-         (if check-only
-             (progn
-               (ui-info ui
-                        "Common Harness v~A → v~A · update available — Run /update to install"
-                        +version+ latest)
-               :available)
-             (progn
-               (ui-info ui "Common Harness v~A → v~A · updating..."
-                        +version+ latest)
-               (let ((progress
-                       (lambda (bytes total)
-                         (when (and ui (ui-fullscreen-p ui))
-                           (ui-set-update-status
-                            ui (format-download-status release bytes total))))))
-                 (unwind-protect
-                      (let ((message
-                              (if *update-applier*
-                                  (funcall *update-applier* release)
-                                  (apply-release-update release
-                                                        :on-progress progress))))
-                        (setf *staged-update* nil)
-                        (when ui (ui-set-update-status ui nil))
-                        (ui-info ui "~A" message)
-                        :updated)
-                   (when ui (ui-set-update-status ui nil)))))))))))
+      (labels ((install-latest (reinstall-p)
+                 (ui-info ui
+                          (if reinstall-p
+                              "Common Harness v~A · reinstalling v~A..."
+                              "Common Harness v~A → v~A · updating...")
+                          +version+ latest)
+                 (let ((progress
+                         (lambda (bytes total)
+                           (when (and ui (ui-fullscreen-p ui))
+                             (ui-set-update-status
+                              ui (format-download-status release bytes total))))))
+                   (unwind-protect
+                        (let ((message
+                                (if *update-applier*
+                                    (funcall *update-applier* release)
+                                    (apply-release-update release
+                                                          :on-progress progress))))
+                          (setf *staged-update* nil)
+                          (when ui (ui-set-update-status ui nil))
+                          (ui-info ui "~A" message)
+                          :updated)
+                     (when ui (ui-set-update-status ui nil))))))
+        (cond
+          (check-only
+           (if (> comparison 0)
+               (progn
+                 (ui-info ui
+                          "Common Harness v~A → v~A · update available — Run /update to install"
+                          +version+ latest)
+                 :available)
+               (progn
+                 (ui-info ui "Common Harness v~A · latest v~A · up to date"
+                          +version+ latest)
+                 :current)))
+          ((> comparison 0)
+           (install-latest nil))
+          ((and force (zerop comparison))
+           (install-latest t))
+          (t
+           (ui-info ui "Common Harness v~A · latest v~A · up to date"
+                    +version+ latest)
+           :current))))))
