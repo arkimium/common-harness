@@ -361,6 +361,19 @@ it so legacy 0.0.2-patchN releases remain newer than 0.0.2."
         (first children)
         directory)))
 
+(defun executable-backup-pathname (target)
+  "Pick a backup path beside TARGET. Windows cannot overwrite a running
+executable, but it can rename it before placing the new image in its place."
+  (let* ((directory (uiop:pathname-directory-pathname target))
+         (name (file-namestring target))
+         (primary (merge-pathnames (format nil ".~A.old" name) directory)))
+    (ignore-errors (delete-file primary))
+    (if (probe-file primary)
+        (merge-pathnames
+         (format nil ".~A.~D.old" name (get-universal-time))
+         directory)
+        primary)))
+
 (defun replace-executable (source target)
   (let* ((temporary
            (merge-pathnames
@@ -374,7 +387,23 @@ it so legacy 0.0.2-patchN releases remain newer than 0.0.2."
         (sb-posix:rename (uiop:native-namestring temporary)
                          (uiop:native-namestring target))
         #-(and sbcl (not win32))
-        (move-file-overwriting-target temporary target)
+        (let ((backup (executable-backup-pathname target))
+              (moved-target nil))
+          (unwind-protect
+               (progn
+                 ;; Rename the old image aside first so a running executable
+                 ;; can be replaced on Windows.
+                 (when (probe-file target)
+                   (move-file-overwriting-target target backup)
+                   (setf moved-target t))
+                 (move-file-overwriting-target temporary target))
+            (when (and moved-target
+                       (not (probe-file target))
+                       (probe-file backup))
+              (ignore-errors (move-file-overwriting-target backup target))))
+          ;; The old image stays locked until /restart on Windows; ignore
+          ;; cleanup failures and let the next update remove it.
+          (ignore-errors (delete-file backup)))
       (error (condition)
         (ignore-errors (delete-file temporary))
         (error 'common-harness-error
