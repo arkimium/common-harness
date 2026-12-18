@@ -24,6 +24,9 @@
   (defconstant +win-enable-virtual-terminal-processing+ #x0004)
 
   (defconstant +win-key-event+ #x0001)
+  (defconstant +win-mouse-event+ #x0002)
+  (defconstant +win-mouse-wheeled+ #x0004)
+  (defconstant +win-mouse-hwheeled+ #x0008)
   (defconstant +win-vk-prior+ #x21)
   (defconstant +win-vk-next+ #x22)
   (defconstant +win-vk-end+ #x23)
@@ -234,13 +237,31 @@
                                      (sb-alien:addr read-count)))
                              (zerop read-count))
                      (return))
-                   (when (and (= (sb-alien:slot record 'event-type) +win-key-event+)
-                              (not (zerop (sb-alien:slot record 'key-down))))
-                     (windows-translate-key
-                      (sb-alien:slot record 'virtual-key-code)
-                      (sb-alien:slot record 'unicode-char)
-                      (sb-alien:slot record 'control-key-state)
-                      (sb-alien:slot record 'repeat-count))))))))
+                   (let ((event-type (sb-alien:slot record 'event-type)))
+                     (cond
+                       ((and (= event-type +win-key-event+)
+                             (not (zerop (sb-alien:slot record 'key-down))))
+                        (windows-translate-key
+                         (sb-alien:slot record 'virtual-key-code)
+                         (sb-alien:slot record 'unicode-char)
+                         (sb-alien:slot record 'control-key-state)
+                         (sb-alien:slot record 'repeat-count)))
+                       ((= event-type +win-mouse-event+)
+                        ;; MOUSE_EVENT_RECORD: dwMousePosition (offset 4),
+                        ;; dwButtonState (8, high word = signed wheel delta),
+                        ;; dwControlKeyState (12), dwEventFlags (16).
+                        (let* ((sap (sb-alien:alien-sap (sb-alien:addr record)))
+                               (flags (sb-sys:sap-ref-32 sap 16))
+                               (raw-delta (sb-sys:sap-ref-16 sap 10))
+                               (delta (if (>= raw-delta #x8000)
+                                          (- raw-delta #x10000)
+                                          raw-delta)))
+                          (when (and (not (zerop (logand flags +win-mouse-wheeled+)))
+                                     (not (zerop delta)))
+                            (windows-queue-string
+                             (if (plusp delta)
+                                 (format nil "~C[<64;1;1M" #\Escape)
+                                 (format nil "~C[<65;1;1M" #\Escape)))))))))))))
 
   (defun windows-console-ready-p (timeout)
     "Drain pending Windows console key events, returning true when a character
@@ -263,16 +284,16 @@ is ready. Waits up to TIMEOUT seconds (0 = poll only)."
       (sb-alien:with-alien ((input-mode sb-alien:unsigned-int)
                             (output-mode sb-alien:unsigned-int))
         (when (plusp (win32-get-console-mode input-handle (sb-alien:addr input-mode)))
-          (let* ((original-input input-mode)
-                 (clear-mask (logior +win-enable-processed-input+
-                                     +win-enable-line-input+
-                                     +win-enable-echo-input+
-                                     +win-enable-window-input+
-                                     +win-enable-mouse-input+
-                                     +win-enable-insert-mode+
-                                     +win-enable-quick-edit-mode+))
-                 (raw-input (logand original-input (lognot clear-mask)))
-                 (extended-input (logior raw-input +win-enable-extended-flags+)))
+            (let* ((original-input input-mode)
+                   (clear-mask (logior +win-enable-processed-input+
+                                       +win-enable-line-input+
+                                       +win-enable-echo-input+
+                                       +win-enable-window-input+
+                                       +win-enable-insert-mode+
+                                       +win-enable-quick-edit-mode+))
+                   (raw-input (logior (logand original-input (lognot clear-mask))
+                                      +win-enable-mouse-input+))
+                   (extended-input (logior raw-input +win-enable-extended-flags+)))
             (unless (or (plusp (win32-set-console-mode input-handle extended-input))
                         (plusp (win32-set-console-mode input-handle raw-input)))
               (return-from windows-console-raw-enter nil))

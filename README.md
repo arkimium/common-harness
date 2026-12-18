@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.3-rc2 - NASCENSE-2** is a coding-agent harness written in
+**Common Harness v0.0.4 - NASCENSE-3** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -12,24 +12,47 @@ SBCL, ASDF/UIOP, and optional system tools.
 
 ## Highlights
 
-- **Fullscreen TUI** with live slash/option/shell completion, transcript
-  blocks, popups, themes, terminal resize adaptation, ESC interrupt, F5 retry,
-  and Windows console raw-input completion.
+- **Fullscreen TUI** with live slash/option/shell completion, arrow-highlighted
+  Tab completion, transcript dialog boxes, popups, themes, mouse-wheel
+  scrolling, terminal resize adaptation, ESC interrupt, F5 retry, and Windows
+  console raw-input completion.
 - **Providers**: OpenAI-compatible, Anthropic Message, GitHub Copilot, Gemini,
   OpenRouter, local Ollama/LM Studio, and custom endpoints.
 - **Login flow**: Tab after `/login` selects a provider subcommand;
-  `/login PROVIDER` then opens fullscreen dialogs for the API key, model,
-  thinking level (`low`/`high`/`max`), and compute speed
-  (`standard`/`fast`/`ultrafast`).
+  `/login PROVIDER` verifies the API key, reports whether it is valid, saves
+  it, fetches the LLM index, and opens dialogs for the model, thinking level
+  (`low`/`high`/`max`), and compute speed (`standard`/`fast`/`ultrafast`).
+  Invalid keys show a retry popup; cancelling returns to the main interface.
 - **Tools**: file read/write/edit, glob/grep, shell, skills, plus model-gated
   `web_search`, `web_fetch`, `parse_file`, `ocr_image`, `transcribe_audio`,
   and `text_to_speech`.
+- **Context and cost**: session cost and context usage start at zero after
+  login; cost display and pricing accept USD, CNY, EUR, and GBP. Older
+  conversation turns are automatically compressed into a model summary at 70%
+  of the context limit by default (customizable, or via `/compress`).
 - **Customization**: settings JSON, six built-in agents plus custom agents,
   skills (`SKILL.md`), permission modes, context budget/auto-compaction,
-  sessions, and slash commands.
+  sessions, themes with dialog box styles, and slash commands.
 - **Self-update**: `/update` downloads the matching GitHub release archive
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation.
+
+### What's new in v0.0.4 (NASCENSE-3)
+
+- API key verification during `/login` with valid/invalid messages and a
+  re-entry popup (cancelling returns to the main interface).
+- Automatic conversation compression at a customizable percentage of the
+  context limit (default 70%), plus manual `/compress`.
+- Session cost/context display reset to zero on login; USD/CNY/EUR/GBP cost
+  display and pricing currencies.
+- Mouse-wheel scrolling, PgUp/PgDn navigation for vertical option lists,
+  Left/Right for horizontal option lists, and arrow-highlighted Tab completion.
+- Additional themed dialog box styles (`rounded`, `square`, `double`, `heavy`,
+  `dashed`, `ascii`) and themed Common Harness header styling.
+- Banner skill summary shows the skill name for one skill or `N skills loaded`
+  for two or more.
+- Bug fixes: DeepSeek `/v1` base URL, Windows atomic config saves, Windows
+  timeout handling, PowerShell syntax detection, and settings modal editing.
 
 ## Install
 
@@ -55,9 +78,9 @@ POSIX (Linux/macOS; `curl`, `tar`):
 ```sh
 curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
-# Pin a version (required for pre-releases) or customize the install:
+# Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.3-rc2 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.4 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -65,9 +88,9 @@ Windows PowerShell:
 ```powershell
 irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
-# Pin a version (required for pre-releases) or customize the install:
+# Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.3-rc2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.4 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -112,7 +135,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.3-rc2 - NASCENSE-2
+./dist/cm --version           # Common Harness v0.0.4 - NASCENSE-3
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -211,16 +234,25 @@ implemented; OAuth login is not supported (API keys only).
   `logged in (environment key)`, `not logged in`, `no API key required`) and
   hides models until login.
 - Tab after `/login` selects a provider subcommand (for example
-  `/login deepseek`). `/login PROVIDER` fetches the provider model index and
-  presents dialogs for the API key (when required), model, thinking level,
-  and compute speed. Fullscreen TUI uses centered popups; line-based
-  interactive terminals use prompts; piped scripts keep defaults.
+  `/login deepseek`). `/login PROVIDER` asks for the API key (when required),
+  displays `Verifying API Key...`, validates it against the provider, and on
+  success displays `Your PROVIDER API Key is valid! Saving to the configuration
+  file`, saves the key, fetches the LLM index, and presents dialogs for the
+  model, thinking level, and compute speed. Fullscreen TUI uses centered
+  popups; line-based interactive terminals use prompts; piped scripts keep
+  defaults.
+- An invalid key (HTTP 401/403) displays `Your PROVIDER API Key is invalid.
+  Please re-enter the API Key or switch another provider to log in.` and opens
+  a popup to re-enter the key. Cancelling the popup returns to the main
+  interface without saving or switching providers.
 - Keys are stored in `<settings-dir>/credentials.json` (`0600` on POSIX);
   `settings.json` never contains API keys. Stored keys take precedence over
   environment variables; `/logout [PROVIDER]` removes a stored key.
 - Local keyless providers (`ollama`, `lm-studio`) skip the API key prompt.
 - When a provider is not logged in, the bottom-left status shows
   `not logged in • run /login to get started` instead of model information.
+- After login, the status bar shows context usage and session cost, both
+  initialized to zero.
 
 ### Thinking, speed, and context
 
@@ -232,8 +264,18 @@ implemented; OAuth login is not supported (API keys only).
   `fast_mode`/`ultrafast_mode`, shown in the status bar, included in prompt
   guidance).
 - Context: `agent.context_length` (default `128000`), `agent.max_tokens`,
-  and `auto_compaction` (default on) trim oldest complete turns when needed.
-  Use `/context [TOKENS]` to inspect or change the budget.
+  `auto_compaction` (default on), and automatic compression. Compression
+  summarizes older complete turns into a model summary when context usage
+  reaches `compression_threshold` percent of the limit (default `70`,
+  customizable via `/settings` or `/settings set compression_threshold N`);
+  `compression` accepts `auto`, `on`, or `off`, and
+  `compression_keep_turns` / `compression_max_tokens` tune recent turns kept
+  verbatim and the summary size. Use `/compress` to compress manually and
+  `/context [TOKENS]` to inspect or change the budget.
+- Cost: session usage accumulates provider pricing in USD and displays in the
+  configured currency (`currency`: `USD`, `CNY`, `EUR`, or `GBP`). Provider
+  and model pricing overrides accept an optional `"currency"` field with the
+  same four currencies; built-in conversion rates are approximations.
 - Non-model output: warnings, errors, command output, and login
   notifications render in a separate feedback area outside the conversation
   transcript and are never added to the model context.
@@ -251,6 +293,13 @@ Endfield: `#002FA7`, `#F0F4FA`, `#CDB272`, `#BC1C26`), `endfield`
 (light blue, hazard yellow, and white). Names are case-insensitive and spaces
 are accepted (`Tokyo Night`, `Night Owl`, `The Foundation`, `Rhodes Island`).
 Modern palettes emit 24-bit ANSI truecolor sequences.
+
+Themes also style every dialog box (user messages, assistant replies,
+reasoning, tools, modals, and the `You` input box at the bottom) and the
+`Common Harness` header line. Built-in dialog box styles are `rounded`,
+`square`, `double`, `heavy`, `dashed`, and `ascii`; each theme selects a
+default style and `/settings set dialog_style NAME` (or `theme` to follow the
+active theme) overrides it.
 
 ### Model capabilities
 
@@ -299,7 +348,13 @@ created if absent. Example:
   },
   "permissions": "ask",
   "theme": "nascence",
+  "currency": "USD",
+  "dialog_style": "theme",
   "auto_compaction": true,
+  "compression": "auto",
+  "compression_threshold": 70,
+  "compression_keep_turns": 2,
+  "compression_max_tokens": 1024,
   "transport": "auto",
   "fast_mode": false,
   "ultrafast_mode": false,
@@ -324,16 +379,20 @@ created if absent. Example:
 
 Common settings: `identity`, `agent` (`name`, `thinking`, `context_length`,
 `max_steps`, `max_tokens`, `temperature`), `permissions`/`permission_mode`
-(`ask`, `allow`, `readonly`), `theme`, `auto_compaction`, `notices`,
-`warnings`, `hide_thinking`, `http_idle_timeout`, `session_sharing`,
-`transport` (`auto`, `posix`, `powershell`, `cmd`), `steering_mode`,
-`follow_up_mode`, `terminal_progress`, `prompt_history`, `fast_mode`,
-`ultrafast_mode`, `tools`, and `agents`. Provider overrides support `api`
-(`openai`/`anthropic`), `base_url`, `model`, `label`, `api_key_env`/`_envs`,
-`api_key_required`, `max_tokens_param`, `echo_reasoning`, `thinking_style`
-(`reasoning_effort`, `zai`, `thinking`, `none`), `stream_usage`, `pricing`,
-`model_pricing`, `headers`, `capabilities`, `model_capabilities`,
-`asr_model`, `tts_model`, and `ocr_model`.
+(`ask`, `allow`, `readonly`), `theme`, `currency` (`USD`, `CNY`, `EUR`, `GBP`),
+`dialog_style` (`theme`, `rounded`, `square`, `double`, `heavy`, `dashed`,
+`ascii`), `auto_compaction`, `compression` (`auto`, `on`, `off`),
+`compression_threshold`, `compression_keep_turns`, `compression_max_tokens`,
+`notices`, `warnings`, `hide_thinking`, `http_idle_timeout`,
+`session_sharing`, `transport` (`auto`, `posix`, `powershell`, `cmd`),
+`steering_mode`, `follow_up_mode`, `terminal_progress`, `prompt_history`,
+`fast_mode`, `ultrafast_mode`, `tools`, and `agents`. Provider overrides
+support `api` (`openai`/`anthropic`), `base_url`, `model`, `label`,
+`api_key_env`/`_envs`, `api_key_required`, `max_tokens_param`,
+`echo_reasoning`, `thinking_style` (`reasoning_effort`, `zai`, `thinking`,
+`none`), `stream_usage`, `pricing`/`model_pricing` (optional `"currency"` of
+`USD`, `CNY`, `EUR`, or `GBP`), `headers`, `capabilities`,
+`model_capabilities`, `asr_model`, `tts_model`, and `ocr_model`.
 
 ### Agents
 
@@ -358,8 +417,9 @@ Subagent delegation is not implemented.
   commands denied). Basic read-only shell commands auto-run in `ask`/`readonly`.
 - Skills live in `<settings-dir>/skills/<name>/SKILL.md` (plus built-in
   `skill0`). Manage with `/skills`, `/skills reload`, `/skills add PATH`,
-  `/skills remove NAME`, `/skill NAME`. Frontmatter supports a small top-level
-  YAML subset.
+  `/skills remove NAME`, `/skill NAME`. The banner displays the skill name
+  when one skill is loaded, or `N skills loaded` when two or more are loaded.
+  Frontmatter supports a small top-level YAML subset.
 - Sessions are private JSON transcripts under `<settings-dir>/sessions/`.
   Manage with `/sessions`, `/session new|save|load|delete|rename|share`, `/new`,
   `/clean`, `/clear`. Session sharing requires `session_sharing` enabled.
@@ -374,9 +434,14 @@ available or an internal watchdog.
 Common commands: `/help`, `/login`, `/logout`, `/provider`, `/model`,
 `/thinking`, `/capabilities`, `/context`, `/permissions`, `/switch`,
 `/agents`, `/settings`, `/identity`, `/skills`, `/skill`, `/sessions`,
-`/session`, `/new`, `/clean`, `/clear`, `/update [check]`, `/restart`,
-`/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell command,
-`@TEXT` sends text literally, `//text` sends a literal leading slash. Run
+`/session`, `/new`, `/compress`, `/clean`, `/clear`, `/update [check]`,
+`/restart`, `/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell
+command, `@TEXT` sends text literally, `//text` sends a literal leading slash.
+Slash and option completion is live: Enter/Tab applies completions, the
+highlighted item is marked with `▸`, and Tab cycles matches. Vertical option
+popups (model/thinking/speed/settings) navigate with Up/Down or PgUp/PgDn;
+horizontal popups (permission confirmation) switch with Left/Right. The
+conversation scrolls with the mouse wheel, PgUp/PgDn, or Ctrl+Up/Down. Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,
 `--skills-dir`, `--prompt`, `--no-color`, `--resume-file`, `--version`).
@@ -451,8 +516,8 @@ sensitive source and tool output.
   where sid no longer ships SBCL). Each archive is validated to contain only
   the binary, `skills/`, and `settings.json` before publishing;
   `scripts/install-release.sh`/`.ps1` select the matching asset and verify
-  checksums. Pre-release tags such as `v0.0.3-rc2` are published as GitHub
-  pre-releases with `--latest=false`.
+  checksums. Pre-release tags are published as GitHub pre-releases with
+  `--latest=false`.
 - Windows console support uses Win32 APIs for raw key input, UTF-16 output,
   terminal sizing/resize, and VT processing, so live completion and popups
   work there too. Optional `rg` is recommended; otherwise Windows `grep` uses
@@ -463,6 +528,10 @@ sensitive source and tool output.
 - `install-deps.sh`/`.ps1` install missing SBCL/curl via the host package
   manager during configuration/build (disable with
   `COMMON_HARNESS_NO_INSTALL_DEPS=1` or `--no-install-deps`).
+- The TUI enables terminal mouse reporting (`1000`/`1006`) on POSIX terminals
+  while fullscreen and maps wheel events to conversation scrolling; Windows
+  consoles read `MOUSE_EVENT_RECORD` wheel events through Win32 console input
+  mode.
 
 ## Testing
 
@@ -477,20 +546,23 @@ make test          # both
 
 The integration suite covers streaming/tool round-trips, thinking fields,
 capability tools (search/fetch/parse/OCR/ASR/TTS), agents, TUI/fullscreen and
-resize behavior, login/model selection, permissions, sessions, skills,
-completion, and mocked update flows.
+resize behavior, API key verification and re-entry, model selection,
+context compression, currency and UI settings, permissions, sessions, skills,
+completion, mouse/settings hotkeys, and mocked update flows.
 
 ## Limitations
 
 - API-key login only; no OAuth flows, no OpenAI Responses API, no subagent
   delegation.
 - Image/audio support is through model-gated tools, not generic chat
-  attachments. Context compaction is coarse oldest-turn trimming, not model
-  summarization.
+  attachments. Automatic compression summarizes older turns with the active
+  provider before coarse oldest-turn trimming applies.
 - Model listing depends on provider `/models` endpoint; failures warn and keep
   the configured model. Built-in prices are approximations.
 - `/login` uses the API key prompt without hiding typed input from terminal
-  echo; prefer environment variables on shared terminals.
+  echo; prefer environment variables on shared terminals. API key validation
+  depends on the provider's `/models` endpoint; network or server errors other
+  than HTTP 401/403 abort login without saving.
 - Tools run sequentially. The skill frontmatter parser is a small YAML subset.
 - PowerShell scripts mirror the POSIX workflow; Windows TUI uses Win32 console
   APIs and was verified separately from the POSIX test suite.

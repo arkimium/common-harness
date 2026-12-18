@@ -153,6 +153,7 @@
   cost-available-p
   total-input-tokens
   total-output-tokens
+  usage-reset-p
   last-prompt
   dialogs
   current-dialog-index
@@ -166,17 +167,29 @@
     (if (plusp tokens)
         (when (runtime-cost-available-p runtime)
           (or (runtime-cost-total runtime) 0.0d0))
-        (let* ((settings (runtime-settings runtime))
-               (rates (provider-cost-rates (settings-provider settings)
-                                           (settings-model settings))))
-          (when rates 0.0d0)))))
+        0.0d0)))
+
+(defun reset-runtime-usage (runtime)
+  "Reset displayed session usage counters to zero."
+  (setf (runtime-total-input-tokens runtime) 0
+        (runtime-total-output-tokens runtime) 0
+        (runtime-cost-total runtime) 0.0d0
+        (runtime-cost-available-p runtime) nil
+        (runtime-usage-reset-p runtime) t)
+  (let ((ui (runtime-ui runtime)))
+    (when ui
+      (setf (ui-context-used ui) 0
+            (ui-session-cost ui) 0.0d0)))
+  runtime)
 
 (defun refresh-ui-status (runtime)
   (let ((ui (runtime-ui runtime)))
     (when ui
       (setf (ui-context-used ui)
-            (estimate-context-tokens (runtime-system runtime)
-                                     (runtime-messages runtime))
+            (if (runtime-usage-reset-p runtime)
+                0
+                (estimate-context-tokens (runtime-system runtime)
+                                         (runtime-messages runtime)))
             (ui-session-cost ui)
             (runtime-display-cost runtime))
       (ui-render ui))))
@@ -186,6 +199,7 @@
          (provider (settings-provider settings))
          (model (settings-model settings))
          (cost (usage-cost provider model usage)))
+    (setf (runtime-usage-reset-p runtime) nil)
     (incf (runtime-total-input-tokens runtime) (usage-input-tokens usage))
     (incf (runtime-total-output-tokens runtime) (usage-output-tokens usage))
     (when cost
@@ -363,6 +377,7 @@
                                 :cost-available-p nil
                                 :total-input-tokens 0
                                 :total-output-tokens 0
+                                :usage-reset-p t
                                 :last-prompt nil
                                 :dialogs (list (new-dialog "dialog 1"))
                                 :current-dialog-index 0
@@ -401,7 +416,8 @@
          (previous-messages (runtime-messages runtime)))
     (setf (runtime-messages runtime)
           (append (runtime-messages runtime)
-                  (list (list :role :user :text text))))
+                  (list (list :role :user :text text)))
+          (runtime-usage-reset-p runtime) nil)
     (refresh-ui-status runtime)
     (handler-case
         (multiple-value-bind (messages last-text)
@@ -568,7 +584,8 @@
 
 (defun refresh-provider-models (provider &key (idle-timeout 30))
   (handler-case
-      (let ((models (fetch-provider-models provider :idle-timeout idle-timeout)))
+      (let ((models (funcall (or *provider-model-fetcher* #'fetch-provider-models)
+                             provider :idle-timeout idle-timeout)))
         (setf (provider-models provider) models)
         models)
     (error (condition)
@@ -681,10 +698,28 @@
          (recompute-ui-color ui settings)
          (if enabled "Color: enabled" "Color: disabled")))
       ((member key
-               '("theme" "auto_compaction" "notices" "warnings" "hide_thinking"
-                 "http_idle_timeout" "session_sharing" "transport" "steering_mode"
-                 "follow_up_mode" "terminal_progress" "prompt_history"
-                 "fast_mode" "ultrafast_mode")
+               '("compression_threshold" "compression_threshold_percent"
+                 "context_compression_threshold")
+               :test #'string=)
+       (let ((result (set-settings-option settings key value)))
+         (refresh-ui-status runtime)
+         (format nil "Compression threshold: ~D%" result)))
+      ((member key '("compression_keep_turns" "compression_keep")
+               :test #'string=)
+       (let ((result (set-settings-option settings key value)))
+         (refresh-ui-status runtime)
+         (format nil "Compression keep turns: ~D" result)))
+      ((string= key "compression_max_tokens")
+       (let ((result (set-settings-option settings key value)))
+         (refresh-ui-status runtime)
+         (format nil "Compression max tokens: ~D" result)))
+      ((member key
+               '("theme" "currency" "dialog_style" "auto_compaction"
+                 "compression" "context_compression" "compression_mode"
+                 "notices" "warnings" "hide_thinking" "http_idle_timeout"
+                 "session_sharing" "transport" "steering_mode" "follow_up_mode"
+                 "terminal_progress" "prompt_history" "fast_mode"
+                 "ultrafast_mode")
                :test #'string=)
        (let ((result (set-settings-option settings key value)))
          (cond
@@ -695,6 +730,12 @@
             (setf (ui-thinking-expanded ui) (not (settings-hide-thinking settings)))
             (refresh-ui-status runtime)
             (format nil "Hide thinking: ~A" (settings-option-display settings key)))
+           ((string= key "dialog_style")
+            (refresh-ui-status runtime)
+            (format nil "Dialog style: ~A" (settings-option-display settings key)))
+           ((string= key "currency")
+            (refresh-ui-status runtime)
+            (format nil "Currency: ~A" (settings-option-display settings key)))
            ((string= key "prompt_history")
             (let ((history (if (settings-prompt-history settings)
                                (load-prompt-history settings)
@@ -717,7 +758,7 @@
                     (settings-option-display settings key))))))
       (t
        (error 'common-harness-error
-              :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, auto_compaction, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history, fast_mode, ultrafast_mode."
+              :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, currency, dialog_style, auto_compaction, compression, compression_threshold, compression_keep_turns, compression_max_tokens, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history, fast_mode, ultrafast_mode."
                                key-text))))))
 
 (defun recompute-ui-after-settings (runtime key)
@@ -766,6 +807,12 @@
       (list
        (spec "theme" "Theme" :choice "TUI text color theme."
              :options *theme-names*)
+       (spec "currency" "Currency" :choice
+             "Cost display and pricing currency: USD, CNY, EUR, or GBP."
+             :options *supported-currencies*)
+       (spec "dialog_style" "Dialog style" :choice
+             "Dialog box style; theme uses the active theme's style."
+             :options *dialog-style-names*)
        (spec "provider" "Provider" :choice "Active model provider."
              :options (settings-provider-names settings))
        (spec "model" "Model" :string "Active model id.")
@@ -779,6 +826,15 @@
              :options '("ask" "allow" "readonly"))
        (spec "auto_compaction" "Auto compaction" :boolean
              "Automatically drop oldest turns when conversation exceeds context.")
+       (spec "compression" "Context compression" :choice
+             "Compress older turns into a model summary: auto, on, or off."
+             :options '("auto" "on" "off"))
+       (spec "compression_threshold" "Compression threshold %" :integer
+             "Context usage percentage that triggers automatic compression.")
+       (spec "compression_keep_turns" "Compression keep turns" :integer
+             "Recent complete turns preserved verbatim during compression.")
+       (spec "compression_max_tokens" "Compression summary tokens" :integer
+             "Maximum tokens used for the compression summary.")
        (spec "notices" "Notices" :boolean "Show informational notices.")
        (spec "warnings" "Warnings" :boolean "Show warning messages.")
        (spec "hide_thinking" "Hide thinking" :boolean
@@ -812,20 +868,27 @@
        (spec "identity.assistant" "Assistant label" :string
              "Label shown for assistant messages.")))))
 
-(defun choose-provider-model (runtime provider &key announce-ready)
+(defun choose-provider-model (runtime provider &key announce-ready
+                                              (models :unfetched))
   (let* ((ui (runtime-ui runtime))
          (settings (runtime-settings runtime))
+         (models-supplied-p (not (eq models :unfetched)))
          (models
-           (handler-case
-               (refresh-provider-models
-                provider :idle-timeout (settings-http-idle-timeout settings))
-             (error (condition)
-               (ui-warning ui "Could not list models for ~A: ~A"
-                           (provider-label provider)
-                           (if (typep condition 'common-harness-error)
-                               (common-harness-error-message condition)
-                               condition))
-               :failed))))
+           (if models-supplied-p
+               (progn
+                 (setf (provider-models provider)
+                       (and (listp models) models))
+                 models)
+               (handler-case
+                   (refresh-provider-models
+                    provider :idle-timeout (settings-http-idle-timeout settings))
+                 (error (condition)
+                   (ui-warning ui "Could not list models for ~A: ~A"
+                               (provider-label provider)
+                               (if (typep condition 'common-harness-error)
+                                   (common-harness-error-message condition)
+                                   condition))
+                   :failed)))))
     (cond
       ((eq models :failed) nil)
       ((null models)
@@ -943,27 +1006,108 @@
                              current (trim-string line))))))))
     (refresh-ui-status runtime)))
 
-(defun complete-login-selections (runtime provider)
+(defun complete-login-selections (runtime provider &key (models :unfetched)
+                                                models-supplied-p)
   "Finish the login flow by letting the user pick model, thinking, and speed."
-  (let ((ui (runtime-ui runtime)))
-    (choose-provider-model runtime provider :announce-ready nil)
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime)))
+    (if models-supplied-p
+        (choose-provider-model runtime provider
+                               :announce-ready nil
+                               :models models)
+        (choose-provider-model runtime provider :announce-ready nil))
     (choose-login-thinking-level runtime)
     (choose-login-compute-speed runtime)
+    (reset-runtime-usage runtime)
     (refresh-ui-status runtime)
-    (when (settings-model (runtime-settings runtime))
+    (when (settings-model settings)
       (ui-info ui "MODEL READY."))
-    (settings-model-line (runtime-settings runtime))))
+    (ui-info ui "Usage: ~A/~A tokens · ~A"
+             (format-compact-tokens 0)
+             (format-compact-tokens (settings-context-length settings))
+             (format-usd-cost 0.0d0 (settings-currency settings)))
+    (settings-model-line settings)))
+
+(defun prompt-login-api-key (runtime provider &key (reenter nil))
+  "Ask for an API key until one is entered or the user cancels.
+Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
+  (let* ((ui (runtime-ui runtime))
+         (label (provider-label provider))
+         (name (provider-name provider))
+         (prompt-text
+           (if reenter
+               (format nil "Re-enter API key for ~A (~A)" label name)
+               (format nil "API key for ~A (~A)" label name))))
+    (loop
+      (let ((line
+              (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+                  (ui-prompt-text ui
+                                  (if reenter "Re-enter API Key" "Login")
+                                  prompt-text)
+                  (ui-read-line ui :prompt (concat prompt-text ": ")))))
+        (cond
+          ((or (null line) (eq line :eof))
+           (return nil))
+          (t
+           (let ((key (trim-string (or line ""))))
+             (if (string-empty-p key)
+                 (ui-warning ui "API key cannot be empty.")
+                 (return key)))))))))
 
 (defun login-provider-and-choose-model (runtime provider key)
   (let* ((ui (runtime-ui runtime))
-         (settings (runtime-settings runtime)))
-    (login-settings-provider settings (provider-name provider) key)
-    (ui-info ui "Logged in to ~A (~A). Credentials stored in ~A."
-             (provider-label provider)
-             (provider-name provider)
-             (uiop:native-namestring (settings-credentials-path settings)))
-    (ui-info ui "Fetching Model Index...")
-    (complete-login-selections runtime provider)))
+         (settings (runtime-settings runtime))
+         (label (provider-label provider))
+         (name (provider-name provider))
+         (idle-timeout (settings-http-idle-timeout settings)))
+    (flet ((finish-login (models &key models-supplied-p)
+             (ui-info ui "Logged in to ~A (~A). Credentials stored in ~A."
+                      label name
+                      (uiop:native-namestring (settings-credentials-path settings)))
+             (select-settings-provider settings name)
+             (ui-info ui "Fetching Model Index...")
+             (complete-login-selections runtime provider
+                                        :models models
+                                        :models-supplied-p models-supplied-p)))
+      (cond
+        ((not (provider-api-key-required provider))
+         (login-settings-provider settings name key)
+         (finish-login :unfetched :models-supplied-p nil)
+         (settings-model-line settings))
+        (t
+         (loop
+           (ui-info ui "Verifying API Key...")
+           (handler-case
+               (let ((models (verify-provider-api-key provider key
+                                                      :idle-timeout idle-timeout)))
+                 (ui-info ui "Your ~A API Key is valid! Saving to the configuration file"
+                          label)
+                 (login-settings-provider settings name key)
+                 (finish-login models :models-supplied-p t)
+                 (return (settings-model-line settings)))
+             (provider-error (condition)
+               (cond
+                 ((provider-auth-failure-p condition)
+                  (ui-info ui "Your ~A API Key is invalid. Please re-enter the API Key or switch another provider to log in."
+                           label)
+                  (let ((next-key (prompt-login-api-key runtime provider
+                                                        :reenter t)))
+                    (cond
+                      ((null next-key)
+                       (ui-info ui "Login cancelled.")
+                       (return nil))
+                      (t
+                       (setf key next-key)))))
+                 (t
+                  (ui-error ui "Could not verify ~A API Key: ~A"
+                            label
+                            (common-harness-error-message condition))
+                  (ui-info ui "Login cancelled.")
+                  (return nil))))
+             (error (condition)
+               (ui-error ui "Could not verify ~A API Key: ~A" label condition)
+               (ui-info ui "Login cancelled.")
+               (return nil)))))))))
 
 (defun reload-runtime (runtime)
   (let* ((cli (runtime-cli runtime))
@@ -1177,6 +1321,53 @@
       (dolist (event (nreverse deferred))
         (queue-update-event event)))))
 
+(defun compress-runtime-dialog (runtime &key force)
+  "Compress older turns in the current dialog into a summary."
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime))
+         (messages (runtime-messages runtime)))
+    (cond
+      ((null messages)
+       (ui-info ui "Nothing to compress.")
+       nil)
+      (t
+       (handler-case
+           (multiple-value-bind (new-messages compressed count before after)
+               (compress-messages-for-context
+                settings (runtime-system runtime) messages
+                :summarize-fn
+                (lambda (transcript)
+                  (summarize-transcript-with-provider
+                   (settings-provider settings) settings transcript
+                   :on-usage (lambda (usage turn)
+                               (declare (ignore turn))
+                               (record-usage runtime usage))))
+                :force force)
+             (cond
+               (compressed
+                (setf (runtime-messages runtime) new-messages)
+                (sync-current-dialog runtime)
+                (when (ui-fullscreen-p ui)
+                  (ui-clear-transcript ui)
+                  (ui-banner ui (runtime-skills runtime))
+                  (ui-restore-messages ui new-messages))
+                (refresh-ui-status runtime)
+                (ui-info ui
+                         "Compressed ~D older conversation turn~:P into a summary (~D → ~D tokens)."
+                         count before after)
+                t)
+               (t
+                (ui-info ui "Nothing to compress; keeping ~D recent turn~:P verbatim."
+                         (max 1 (settings-compression-keep-turns settings)))
+                nil)))
+         (common-harness-error (condition)
+           (ui-error ui "Could not compress conversation: ~A"
+                     (common-harness-error-message condition))
+           nil)
+         (error (condition)
+           (ui-error ui "Could not compress conversation: ~A" condition)
+           nil))))))
+
 (defun handle-command (runtime line)
   (let ((ui (runtime-ui runtime))
         (settings (runtime-settings runtime)))
@@ -1327,7 +1518,9 @@
                                                 (runtime-messages runtime))
                        (settings-max-tokens settings)))
              (t
-              (ui-info ui "~A" (apply-setting-value runtime "context_length" arguments))))
+              (let ((message (apply-setting-value runtime "context_length" arguments)))
+                (refresh-ui-status runtime)
+                (ui-info ui "~A" message))))
            nil)
           ((string= command "permissions")
            (cond
@@ -1339,7 +1532,7 @@
                 (recompute-ui-after-settings runtime "permission_mode")
                 (ui-info ui "~A" message))))
            nil)
-          ((string= command "login")
+           ((string= command "login")
            (multiple-value-bind (raw-provider rest) (split-first-word arguments)
              (cond
                ((string-empty-p raw-provider)
@@ -1350,27 +1543,21 @@
                     (error 'common-harness-error
                            :message (format nil "Unknown provider ~S. Available: ~{~A~^, ~}."
                                             raw-provider (settings-provider-names settings))))
-                  (let ((key rest))
-                    (cond
-                      ((and (string-empty-p key)
-                            (not (provider-api-key-required provider)))
-                       (ui-info ui "~A (~A) does not require an API key; listing models."
-                                (provider-label provider) (provider-name provider))
-                       (ui-info ui "Fetching Model Index...")
-                       (complete-login-selections runtime provider))
-                      (t
-                       (when (string-empty-p key)
-                         (let* ((prompt (format nil "API key for ~A (~A)"
-                                                 (provider-label provider)
-                                                 (provider-name provider)))
-                                (line
-                                  (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
-                                      (ui-prompt-text ui "Login" prompt)
-                                      (ui-read-line ui :prompt (concat prompt ": ")))))
-                           (when (or (null line) (eq line :eof))
-                             (error 'common-harness-error :message "Login cancelled."))
-                           (setf key (trim-string (or line "")))))
-                       (login-provider-and-choose-model runtime provider key))))))))
+                 (let ((key (trim-string rest)))
+                   (cond
+                     ((and (string-empty-p key)
+                           (not (provider-api-key-required provider)))
+                      (ui-info ui "~A (~A) does not require an API key; listing models."
+                               (provider-label provider) (provider-name provider))
+                      (select-settings-provider settings (provider-name provider))
+                      (ui-info ui "Fetching Model Index...")
+                      (complete-login-selections runtime provider))
+                     (t
+                      (when (string-empty-p key)
+                        (setf key (prompt-login-api-key runtime provider)))
+                      (if (null key)
+                          (ui-info ui "Login cancelled.")
+                          (login-provider-and-choose-model runtime provider key)))))))))
            nil)
           ((string= command "logout")
            (let ((target (if (string-empty-p arguments)
@@ -1442,6 +1629,7 @@
                            (uiop:native-namestring (settings-sessions-dir settings))))
                  ((string= sub "new")
                   (setf (runtime-messages runtime) nil)
+                  (reset-runtime-usage runtime)
                   (if (string-empty-p rest)
                       (progn
                         (setf (runtime-session-name runtime) nil)
@@ -1468,6 +1656,7 @@
                   (let ((loaded (load-session settings rest)))
                     (setf (runtime-messages runtime) (loaded-session-messages loaded)
                           (runtime-session-name runtime) (loaded-session-name loaded))
+                    (reset-runtime-usage runtime)
                     (sync-current-dialog runtime)
                     (refresh-system-prompt runtime)
                     (reset-dialog-view runtime)
@@ -1533,12 +1722,18 @@
                    (runtime-current-dialog-index runtime) index
                    (runtime-messages runtime) nil
                    (runtime-session-name runtime) nil)
+             (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
+             (refresh-ui-status runtime)
              (ui-info ui "Started new dialog ~A." name))
+           nil)
+          ((string= command "compress")
+           (compress-runtime-dialog runtime :force t)
            nil)
           ((string= command "clean")
            (setf (runtime-messages runtime) nil
                  (runtime-session-name runtime) nil)
+           (reset-runtime-usage runtime)
            (sync-current-dialog runtime)
            (reset-dialog-view runtime)
            (refresh-ui-status runtime)
@@ -1550,6 +1745,7 @@
                    (runtime-current-dialog-index runtime) 0
                    (runtime-messages runtime) nil
                    (runtime-session-name runtime) nil)
+             (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
              (refresh-ui-status runtime)
              (ui-info ui "Cleared all dialogs (~D saved session file~:P removed)."

@@ -119,6 +119,7 @@
       (cond
         ((or (null status) (not (<= 200 status 299)))
          (error 'provider-error
+                :status status
                 :message (format nil "HTTP ~A from ~A (~A): ~A"
                                  (or status "?")
                                  url
@@ -217,6 +218,7 @@
       (cond
         ((or (null status) (not (<= 200 status 299)))
          (error 'provider-error
+                :status status
                 :message (format nil "HTTP ~A from ~A (~A): ~A"
                                  (or status "?")
                                  url
@@ -329,6 +331,7 @@ return the decoded JSON response."
       (cond
         ((or (null status) (not (<= 200 status 299)))
          (error 'provider-error
+                :status status
                 :message (format nil "HTTP ~A from ~A (~A): ~A"
                                  (or status "?") url
                                  (if exit-code
@@ -431,6 +434,7 @@ return the decoded JSON response."
                    (error () ""))))
            (ignore-errors (delete-file destination))
            (error 'provider-error
+                  :status status
                   :message (format nil "HTTP ~A from ~A (~A): ~A"
                                    (or status "?") url
                                    (if exit-code
@@ -554,6 +558,7 @@ file and config stdin keep the API key and prompt out of the process list."
           (cond
             ((or (null status) (not (<= 200 status 299)))
              (error 'provider-error
+                    :status status
                     :message (format nil "HTTP ~A from ~A (~A): ~A"
                                      (or status "?")
                                      url

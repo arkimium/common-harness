@@ -70,6 +70,9 @@
    (make-slash-command :name "new"
                        :usage "/new [NAME]"
                        :description "start a new dialog")
+   (make-slash-command :name "compress"
+                       :usage "/compress"
+                       :description "compress older conversation turns into a summary")
    (make-slash-command :name "clean"
                        :usage "/clean"
                        :description "clear the current dialog")
@@ -143,12 +146,14 @@
   '("expert" "planner" "general" "explorer" "toolmaker" "teacher"))
 
 (defparameter *setting-keys*
-  '("theme" "auto_compaction" "notices" "warnings" "hide_thinking"
-    "http_idle_timeout" "session_sharing" "transport" "steering_mode"
-    "follow_up_mode" "terminal_progress" "permission_mode" "prompt_history"
-    "fast_mode" "ultrafast_mode" "provider" "model" "agent" "thinking"
-    "context_length" "max_steps" "max_tokens" "temperature" "color"
-    "identity.user" "identity.assistant"))
+  '("theme" "currency" "dialog_style" "auto_compaction" "compression"
+    "compression_threshold" "compression_keep_turns" "compression_max_tokens"
+    "notices" "warnings" "hide_thinking" "http_idle_timeout"
+    "session_sharing" "transport" "steering_mode" "follow_up_mode"
+    "terminal_progress" "permission_mode" "prompt_history" "fast_mode"
+    "ultrafast_mode" "provider" "model" "agent" "thinking" "context_length"
+    "max_steps" "max_tokens" "temperature" "color" "identity.user"
+    "identity.assistant"))
 
 (defun completion-provider-names ()
   (or *completion-providers*
@@ -214,6 +219,17 @@
     ("settings" . (("show" . "show current settings")
                    ("set" . "set a setting value")))
     ("theme" . ,*theme-options*)
+    ("currency" . (("USD" . "US Dollar cost display")
+                   ("CNY" . "Chinese Yuan cost display")
+                   ("EUR" . "Euro cost display")
+                   ("GBP" . "British Pound cost display")))
+    ("dialog_style" . (("theme" . "use the active theme's dialog box style")
+                       ("rounded" . "rounded dialog corners")
+                       ("square" . "square dialog corners")
+                       ("double" . "double-line dialog box")
+                       ("heavy" . "heavy-line dialog box")
+                       ("dashed" . "dashed dialog box")
+                       ("ascii" . "ASCII-only dialog box")))
     ("transport" . (("auto" . "detect platform shell")
                     ("posix" . "POSIX sh -c")
                     ("powershell" . "PowerShell -Command")
@@ -221,7 +237,16 @@
     ("steering_mode" . (("interrupt" . "abort the active request immediately")
                         ("queue" . "finish the current model step, then stop")))
     ("follow_up_mode" . (("auto" . "continue automatically after tool results")
-                         ("manual" . "wait for the user after tool results")))))
+                         ("manual" . "wait for the user after tool results")))
+    ("compression" . (("auto" . "compress at the threshold percentage")
+                      ("on" . "always compress older turns")
+                      ("off" . "disable automatic compression")))
+    ("context_compression" . (("auto" . "compress at the threshold percentage")
+                              ("on" . "always compress older turns")
+                              ("off" . "disable automatic compression")))
+    ("compression_mode" . (("auto" . "compress at the threshold percentage")
+                           ("on" . "always compress older turns")
+                           ("off" . "disable automatic compression")))))
 
 (defun option-completion-items (command options prefix base)
   (loop for (value . description) in options

@@ -59,7 +59,9 @@
 (defvar *use-external-timeout* t)
 
 (defun timeout-program ()
-  (when *use-external-timeout*
+  "Return GNU timeout/gtimeout when available. Windows' built-in timeout.exe
+is an input-delay utility with incompatible arguments, so never use it."
+  (when (and *use-external-timeout* (not (windows-p)))
     (or (find-executable "timeout")
         (find-executable "gtimeout"))))
 

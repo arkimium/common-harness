@@ -126,13 +126,171 @@ Speed mode guidance: ~A"
   (let ((groups '())
         (current '()))
     (dolist (message messages)
-      (when (and (eq (plist-value message :role) :user) current)
+      (when (and (eq (plist-value message :role) :user)
+                 current
+                 (not (plist-value message :summary)))
         (push (nreverse current) groups)
         (setf current nil))
       (push message current))
     (when current
       (push (nreverse current) groups))
     (nreverse groups)))
+
+;;;; Conversation compression
+
+(defun compression-threshold-tokens (settings)
+  "Token usage at which automatic compression triggers."
+  (max 1 (floor (* (settings-context-length settings)
+                    (settings-compression-threshold settings))
+                100)))
+
+(defun compression-due-p (settings system messages)
+  (let ((mode (settings-compression settings)))
+    (cond
+      ((string= mode "off") nil)
+      ((string= mode "on") t)
+      ((string= mode "auto")
+       (>= (estimate-context-tokens system messages)
+           (compression-threshold-tokens settings)))
+      (t nil))))
+
+(defun compression-message-line (message)
+  (let ((role (plist-value message :role))
+        (text (or (plist-value message :text) ""))
+        (content (or (plist-value message :content) "")))
+    (case role
+      (:user
+       (concat (if (plist-value message :summary) "Earlier summary: " "User: ")
+               (truncate-string text 4000)))
+      (:assistant
+       (let ((line (concat "Assistant: "
+                           (truncate-string (or text "") 4000)))
+             (calls (plist-value message :tool-calls)))
+         (dolist (call calls)
+           (setf line
+                 (concat line
+                         (format nil "~%[tool call ~A: ~A]"
+                                 (tool-call-name call)
+                                 (truncate-string (tool-call-arguments call) 500)))))
+         line))
+      (:tool
+       (format nil "Tool ~A: ~A"
+               (or (plist-value message :name) "tool")
+               (truncate-string content 4000)))
+      (t (truncate-string (format nil "~A" (or text content)) 4000)))))
+
+(defun compression-transcript-text (messages max-chars)
+  (let ((lines '())
+        (used 0)
+        (limit (max 1000 max-chars)))
+    (dolist (message messages)
+      (let ((line (compression-message-line message)))
+        (if (<= (+ used (length line) 1) limit)
+            (progn
+              (push line lines)
+              (incf used (1+ (length line))))
+            (progn
+              (when (plusp (length line))
+                (push "[... transcript truncated ...]" lines))
+              (return)))))
+    (let ((text (format nil "~{~A~^~%~}" (nreverse lines))))
+      (truncate-string text limit))))
+
+(defun summarize-transcript-with-provider (provider settings transcript
+                                           &key on-usage)
+  "Ask the active provider to summarize TRANSCRIPT without tools."
+  (let* ((context-length (max 1024 (settings-context-length settings)))
+         (summary-settings (copy-settings settings))
+         (max-tokens (min (settings-compression-max-tokens settings)
+                          (settings-max-tokens settings)
+                          (max 1 (floor context-length 4)))))
+    (setf (settings-max-tokens summary-settings) max-tokens
+          (settings-thinking summary-settings) "low"
+          (settings-fast-mode summary-settings) t
+          (settings-ultrafast-mode summary-settings) nil)
+    (let ((turn
+            (chat provider summary-settings
+                  "You compress coding-agent conversations into concise context summaries. Preserve user goals, decisions, constraints, file paths, code details, tool outcomes, errors, and open tasks. Do not invent facts. Return only the summary."
+                  (list (list :role :user
+                              :text (concat "[Conversation transcript to compress]\n"
+                                            transcript)))
+                  nil
+                  (lambda (chunk)
+                    (declare (ignore chunk))))))
+      (when (and on-usage (chat-turn-usage turn))
+        (funcall on-usage (chat-turn-usage turn) turn))
+      (chat-turn-text turn))))
+
+(defun compress-messages-for-context (settings system messages
+                                      &key summarize-fn force)
+  "Compress older complete turns into a summary, preserving recent turns.
+Returns (values messages compressed-p compressed-turn-count tokens-before tokens-after)."
+  (let ((before (estimate-context-tokens system messages)))
+    (cond
+      ((null summarize-fn)
+       (values messages nil 0 before before))
+      ((and (not force)
+            (not (compression-due-p settings system messages)))
+       (values messages nil 0 before before))
+      (t
+       (let* ((groups (group-messages-by-turn messages))
+              (keep (max 1 (settings-compression-keep-turns settings)))
+              (count (length groups)))
+         (if (<= count keep)
+             (values messages nil 0 before before)
+             (let* ((older (subseq groups 0 (- count keep)))
+                    (recent (subseq groups (- count keep)))
+                    (older-messages
+                      (loop for group in older append group))
+                    (max-chars (max 2000
+                                    (* 3 (compression-threshold-tokens settings))))
+                    (transcript
+                      (compression-transcript-text older-messages max-chars))
+                    (summary (funcall summarize-fn transcript))
+                    (summary (and (stringp summary) (trim-string summary))))
+               (if (or (null summary) (string-empty-p summary))
+                   (values messages nil 0 before before)
+                   (let* ((summary-text
+                            (format nil
+                                    "[Earlier conversation summary — ~D turn~:P compressed]~%~A"
+                                    (length older) summary))
+                          (new-messages
+                            (cons (list :role :user
+                                        :text summary-text
+                                        :summary t)
+                                  (loop for group in recent append group)))
+                          (after (estimate-context-tokens system new-messages)))
+                     (values new-messages t (length older) before after))))))))))
+
+(defun maybe-compress-messages (provider settings system messages ui on-usage)
+  "Compress MESSAGES when the configured mode/threshold requires it.
+Returns (values messages compressed-p)."
+  (if (or (null messages)
+          (string= (settings-compression settings) "off")
+          (not (compression-due-p settings system messages))
+          (<= (length (group-messages-by-turn messages))
+              (max 1 (settings-compression-keep-turns settings))))
+      (values messages nil)
+      (handler-case
+          (multiple-value-bind (new-messages compressed count before after)
+              (compress-messages-for-context
+               settings system messages
+               :summarize-fn
+               (lambda (transcript)
+                 (summarize-transcript-with-provider
+                  provider settings transcript :on-usage on-usage)))
+            (when compressed
+              (ui-info ui
+                       "Compressed ~D older conversation turn~:P into a summary (~D → ~D tokens)."
+                       count before after))
+            (values new-messages compressed))
+        (common-harness-error (condition)
+          (ui-warning ui "Context compression skipped: ~A"
+                      (common-harness-error-message condition))
+          (values messages nil))
+        (error (condition)
+          (ui-warning ui "Context compression skipped: ~A" condition)
+          (values messages nil)))))
 
 (defun trim-messages-for-context (settings system messages)
   "Drop the oldest complete user turns until the estimated prompt fits.
@@ -232,8 +390,12 @@ allowed without prompting; sensitive commands follow the permission mode."
     (ui-begin-assistant-turn ui)
     (unwind-protect
          (loop
-           (check-turn-interrupt)
-           (multiple-value-bind (trimmed dropped estimated)
+          (check-turn-interrupt)
+          (multiple-value-bind (compressed-messages compressed-p)
+              (maybe-compress-messages provider settings system messages ui on-usage)
+            (declare (ignore compressed-p))
+            (setf messages compressed-messages))
+          (multiple-value-bind (trimmed dropped estimated)
                (trim-messages-for-context settings system messages)
              (declare (ignore estimated))
              (when (plusp dropped)

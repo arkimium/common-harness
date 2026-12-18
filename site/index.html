@@ -16,16 +16,16 @@
 </head>
 <body>
   <h1>Common Harness</h1>
-  <p class="lead">A coding-agent harness in Common Lisp (SBCL). NASCENSE-2 series.</p>
+  <p class="lead">A coding-agent harness in Common Lisp (SBCL). NASCENSE-3 series.</p>
 
   <h2>Install</h2>
   <p>POSIX (Linux / macOS):</p>
   <pre><code>curl -fsSL https://arkimium.github.io/common-harness/install | sh</code></pre>
   <p>Windows PowerShell:</p>
   <pre><code>irm https://arkimium.github.io/common-harness/install.ps1 | iex</code></pre>
-  <p>Install a pre-release explicitly:</p>
-  <pre><code>curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.3-rc2</code></pre>
-  <pre><code>&amp; ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.3-rc2</code></pre>
+  <p>Install a specific version explicitly:</p>
+  <pre><code>curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.4</code></pre>
+  <pre><code>&amp; ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.4</code></pre>
   <p>The installer selects the matching release asset, verifies <code>SHA256SUMS</code>,
   installs <code>cm</code>, and copies <code>settings.json</code> and <code>skills/</code>
   only when those files do not already exist.</p>

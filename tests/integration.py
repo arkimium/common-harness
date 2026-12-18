@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.3-rc2 - NASCENSE-2"
+RELEASE_NAME = "Common Harness v0.0.4 - NASCENSE-3"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -500,7 +500,7 @@ def banner_and_commands_test(server: MockServer, root: Path) -> None:
           "TUI shows Workspace line", result.stdout)
     check("Model: openai/mock-openai in expert with high thinking" in result.stdout,
           "TUI shows Model line with agent and thinking", result.stdout)
-    check("skills: skill0" in result.stdout, "TUI shows skills line", result.stdout)
+    check("2 skills loaded" in result.stdout, "TUI shows skills line", result.stdout)
     check("I am Common Harness" not in result.stdout,
           "TUI hides skill0 instructions", result.stdout)
     check("/help commands · Tab completes · Ctrl+E expand · quit" in result.stdout,
@@ -744,6 +744,8 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         )
         check(started, "fullscreen TUI renders status line", decoded()[-600:])
         check(b"\x1b[?1049h" in output, "enters alternate screen")
+        check(b"\x1b[?1000h\x1b[?1006h" in output,
+              "enables mouse wheel reporting")
         status = decoded()
         check("openai/mock-openai • high • standard" in status,
               "status shows provider/model/thinking/speed")
@@ -751,7 +753,7 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
               "status shows compact context and cost")
         check(b"\x1b[?25h\x1b[23;" in output,
               "cursor is placed on the input row (height - 1)")
-        check("skills: skill0" in status, "banner shows skills line")
+        check("2 skills loaded" in status, "banner shows skills line")
         check("I am Common Harness" not in status,
               "banner hides skill0 content")
         check("/help commands · Tab completes · Ctrl+E expand · quit" in status,
@@ -864,6 +866,8 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
             check(os.WIFEXITED(status_code) and os.WEXITSTATUS(status_code) == 0,
                   "fullscreen session exits zero", f"status={status_code}")
         check(b"\x1b[?1049l" in output, "leaves alternate screen on exit")
+        check(b"\x1b[?1006l\x1b[?1000l" in output,
+              "disables mouse wheel reporting on exit")
     finally:
         try:
             os.close(fd)
@@ -1375,6 +1379,13 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
         "/settings set prompt_history off\n"
         "/settings set fast_mode on\n"
         "/settings set ultrafast_mode on\n"
+        "/settings set compression on\n"
+        "/settings set compression_threshold 75\n"
+        "/settings set compression_keep_turns 4\n"
+        "/settings set compression_max_tokens 768\n"
+        "/settings set currency cny\n"
+        "/settings set dialog_style double\n"
+        "/settings show\n"
         "/settings set warnings off\n"
         "/settings set notices off\n"
         "/WQ\n"
@@ -1387,6 +1398,16 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
           "/settings set theme confirmation", result.stdout)
     check("Permissions: readonly" in result.stdout,
           "/settings set permission_mode confirmation", result.stdout)
+    check("Currency: CNY" in result.stdout,
+          "/settings set currency confirmation", result.stdout)
+    check("Dialog style: double" in result.stdout,
+          "/settings set dialog_style confirmation", result.stdout)
+    check("Compression threshold: 75%" in result.stdout,
+          "/settings set compression_threshold confirmation", result.stdout)
+    check("currency: CNY" in result.stdout and "dialog_style: double" in result.stdout,
+          "/settings show includes currency and dialog style", result.stdout)
+    check("compression_threshold: 75%" in result.stdout,
+          "/settings show includes compression threshold", result.stdout)
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     check(saved.get("theme") == "ocean", "theme persisted", json.dumps(saved))
     check(saved.get("auto_compaction") is False,
@@ -1412,6 +1433,18 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
     check(saved.get("fast_mode") is True, "fast_mode persisted", json.dumps(saved))
     check(saved.get("ultrafast_mode") is True,
           "ultrafast_mode persisted", json.dumps(saved))
+    check(saved.get("compression") == "on",
+          "compression persisted", json.dumps(saved))
+    check(saved.get("compression_threshold") == 75,
+          "compression_threshold persisted", json.dumps(saved))
+    check(saved.get("compression_keep_turns") == 4,
+          "compression_keep_turns persisted", json.dumps(saved))
+    check(saved.get("compression_max_tokens") == 768,
+          "compression_max_tokens persisted", json.dumps(saved))
+    check(saved.get("currency") == "CNY",
+          "currency persisted", json.dumps(saved))
+    check(saved.get("dialog_style") == "double",
+          "dialog_style persisted", json.dumps(saved))
     check(saved.get("warnings") is False,
           "warnings persisted", json.dumps(saved))
     check(saved.get("notices") is False,
@@ -1750,8 +1783,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
     }
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.4",
-        "name": "Common Harness v0.0.4 - NASCENSE-2",
+        "tag_name": "v0.0.5",
+        "name": "Common Harness v0.0.5 - NASCENSE-3",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1770,7 +1803,7 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               "update offer uses a popup window")
         session.send(b"y")
         downloading = session.read_until(
-            lambda data: b"Downloading Common Harness v0.0.4" in data,
+            lambda data: b"Downloading Common Harness v0.0.5" in data,
             timeout=10.0,
         )
         check(downloading, "agreed download starts automatically",
@@ -1781,14 +1814,14 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
         )
         check(progress, "download progress appears in fixed top line",
               session.text()[-1200:])
-        done_text = "Update v0.0.4 downloaded — run /update to apply"
+        done_text = "Update v0.0.5 downloaded — run /update to apply"
         done = session.read_until(
             lambda data: done_text.encode() in data, timeout=20.0
         )
         check(done, "download completion prompts /update",
               session.text()[-1200:])
         noticed = session.read_until(
-            lambda data: b"Update v0.0.4 downloaded. Run /update to apply." in data,
+            lambda data: b"Update v0.0.5 downloaded. Run /update to apply." in data,
             timeout=5.0,
         )
         check(noticed, "download completion notice shown", session.text()[-1200:])
@@ -1801,8 +1834,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.3-rc2",
-        "name": "Common Harness v0.0.3-rc2 - NASCENSE-2",
+        "tag_name": "v0.0.4",
+        "name": "Common Harness v0.0.4 - NASCENSE-3",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1821,6 +1854,153 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               "current version shows no update notification", text[-800:])
         session.send(b"/wq\n")
         session.wait_exit()
+
+
+def api_key_verification_test(server: MockServer, root: Path) -> None:
+    print("\n-- API key verification flow --")
+    settings_path = root / "verify-settings.json"
+    credentials_path = root / "verify-credentials.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(credentials_path)
+    document["sessions_dir"] = str(root / "verify-sessions")
+    write_settings(settings_path, document)
+    work = root / "verify-work"
+    work.mkdir()
+    server.clear()
+    result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=work,
+        stdin="/login openai bad-key\ntest-key\n/wq\n",
+    )
+    check(result.returncode == 0, "verified login exits zero", result.stderr)
+    check("Verifying API Key" in result.stdout,
+          "login displays verifying message", result.stdout)
+    check(
+        "Your OpenAI API Key is invalid. Please re-enter the API Key "
+        "or switch another provider to log in." in result.stdout,
+        "invalid key message displayed",
+        result.stdout,
+    )
+    check("Re-enter API key for OpenAI (openai)" in result.stdout,
+          "re-entry popup prompt shown", result.stdout)
+    check(
+        "Your OpenAI API Key is valid! Saving to the configuration file"
+        in result.stdout,
+        "valid key message displayed",
+        result.stdout,
+    )
+    check("Models for OpenAI (openai):" in result.stdout,
+          "LLM index fetched after verification", result.stdout)
+    check("Usage: 0/64K tokens · $0.000000" in result.stdout,
+          "usage shown as zero after login", result.stdout)
+    check(credentials_path.exists(), "credentials file created after verification")
+    if credentials_path.exists():
+        stored = json.loads(credentials_path.read_text(encoding="utf-8"))
+        check(
+            stored.get("providers", {}).get("openai", {}).get("api_key")
+            == "test-key",
+            "valid key saved and invalid key discarded",
+            json.dumps(stored),
+        )
+
+    cancel_path = root / "verify-cancel-settings.json"
+    cancel_credentials = root / "verify-cancel-credentials.json"
+    cancel_doc = settings_document(server.port, root / "skills")
+    cancel_doc["credentials_path"] = str(cancel_credentials)
+    cancel_doc["sessions_dir"] = str(root / "verify-cancel-sessions")
+    write_settings(cancel_path, cancel_doc)
+    cancel_work = root / "verify-cancel-work"
+    cancel_work.mkdir()
+    cancel = run_harness(
+        cancel_path,
+        "openai",
+        prompt=None,
+        cwd=cancel_work,
+        stdin="/login openai bad-key\n",
+    )
+    check(cancel.returncode == 0,
+          "cancelled re-entry returns to main interface", cancel.stderr)
+    check(
+        "Your OpenAI API Key is invalid." in cancel.stdout
+        and "Login cancelled." in cancel.stdout,
+        "cancel returns cleanly with message",
+        cancel.stdout,
+    )
+    check(
+        not cancel_credentials.exists()
+        or "bad-key" not in cancel_credentials.read_text(encoding="utf-8"),
+        "invalid key is never saved",
+    )
+    saved = json.loads(cancel_path.read_text(encoding="utf-8"))
+    check(
+        saved.get("provider") == "openai"
+        and saved.get("model", "mock-openai") == "mock-openai",
+        "cancelled login keeps current provider and model",
+        json.dumps(saved),
+    )
+
+
+def compression_test(server: MockServer, root: Path) -> None:
+    print("\n-- Context compression (automatic, threshold, manual) --")
+    settings_path = root / "compress-settings.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(root / "compress-credentials.json")
+    document["sessions_dir"] = str(root / "compress-sessions")
+    document["agent"]["context_length"] = 4096
+    document["agent"]["max_tokens"] = 512
+    document["compression"] = "auto"
+    document["compression_threshold"] = 70
+    document["compression_keep_turns"] = 2
+    write_settings(settings_path, document)
+    work = root / "compress-work"
+    work.mkdir()
+    server.clear()
+    long_prompt = "write the file " + "x" * 4000
+    script = (
+        long_prompt + "\n"
+        + long_prompt + "\n"
+        + "/settings set compression_threshold 65\n"
+        + long_prompt + "\n"
+        + "/compress\n"
+        + "/wq\n"
+    )
+    result = run_harness(
+        settings_path, "openai", prompt=None, cwd=work, stdin=script
+    )
+    check(result.returncode == 0, "compression run exits zero", result.stderr)
+    check("Compression threshold: 65%" in result.stdout,
+          "compression threshold is customizable", result.stdout[-1200:])
+    check("Compressed 1 older conversation turn into a summary" in result.stdout,
+          "automatic/manual compression reports summary", result.stdout[-1200:])
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    check(saved.get("compression_threshold") == 65,
+          "custom compression threshold persisted", json.dumps(saved))
+    summary_requests = [
+        request for request in server.requests
+        if isinstance(request.get("body"), dict)
+        and "[Conversation transcript to compress]"
+        in json.dumps(request["body"])
+    ]
+    check(len(summary_requests) >= 1,
+          "compression sends transcript to provider",
+          str([r.get("path") for r in server.requests]))
+    normal_requests = [
+        request for request in server.requests
+        if isinstance(request.get("body"), dict)
+        and "[Conversation transcript to compress]"
+        not in json.dumps(request["body"])
+    ]
+    summary_used = any(
+        "[Earlier conversation summary" in json.dumps(request["body"].get("messages", []))
+        and "COMPRESSED_SUMMARY_TOKEN" in json.dumps(request["body"].get("messages", []))
+        for request in normal_requests
+    )
+    check(summary_used,
+          "compressed summary is sent in subsequent model context",
+          json.dumps([r["body"].get("messages", [])[-2:]
+                      for r in normal_requests[-2:]] )[:1000])
 
 
 def main() -> int:
@@ -1848,6 +2028,8 @@ def main() -> int:
             safe_shell_permission_test(server, root)
             settings_modal_pty_test(server, root)
             login_dialog_pty_test(server, root)
+            api_key_verification_test(server, root)
+            compression_test(server, root)
             interactive_features_pty_test(server, root)
             interrupt_retry_pty_test(server, root)
             permission_popup_pty_test(server, root)

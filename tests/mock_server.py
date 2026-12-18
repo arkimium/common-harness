@@ -115,6 +115,17 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
         if self.path.endswith("/models"):
+            authorization = self.headers.get("Authorization", "")
+            api_key = self.headers.get("x-api-key", "")
+            credential = authorization or api_key
+            if any(marker in credential for marker in (
+                "bad-key", "invalid-key", "sk-invalid"
+            )):
+                self._send(
+                    401,
+                    {"error": {"message": "invalid api key"}},
+                )
+                return
             self._send(
                 200,
                 {
@@ -293,6 +304,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         text = latest_user_text(body, anthropic=False)
+        if "[Conversation transcript to compress]" in text:
+            self._openai_text("COMPRESSED_SUMMARY_TOKEN")
+            return
         if "http error" in text.lower():
             self._send(401, {"error": {"message": "mock unauthorized"}})
             return

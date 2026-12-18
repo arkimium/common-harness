@@ -77,6 +77,9 @@
                        base)))
          (concat base "/models"))))))
 
+(defvar *provider-model-fetcher* nil
+  "Optional replacement for FETCH-PROVIDER-MODELS (bound by tests).")
+
 (defun fetch-provider-models (provider &key (idle-timeout 30))
   "Query the provider's model listing endpoint, returning model IDs in API order."
   (let ((value (http-get-json (models-url provider)
@@ -99,6 +102,19 @@
                    (setf (gethash id seen) t)
                    (push id models))))
       (nreverse models))))
+
+(defun verify-provider-api-key (provider key &key (idle-timeout 30))
+  "Verify KEY against PROVIDER by fetching its LLM index.
+Returns the model list on success. Signals PROVIDER-ERROR on failure; a
+PROVIDER-ERROR-STATUS of 401 or 403 means the key was rejected."
+  (let ((candidate (clone-provider provider)))
+    (setf (provider-credential-key candidate) key)
+    (funcall (or *provider-model-fetcher* #'fetch-provider-models)
+             candidate :idle-timeout idle-timeout)))
+
+(defun provider-auth-failure-p (condition)
+  (and (typep condition 'provider-error)
+       (member (provider-error-status condition) '(401 403))))
 
 (defun merge-usage (base extra)
   (cond

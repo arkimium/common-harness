@@ -118,6 +118,7 @@
 
 (defun theme-hex-palette (&key accent user assistant thinking tool border
                                muted warning error success input status welcome
+                               header user-border assistant-border box-style
                                background)
   (append
    (list :accent (theme-color-style accent :bold t)
@@ -132,127 +133,181 @@
          :success (theme-color-style success)
          :input (theme-color-style input)
          :status (theme-color-style status)
-         :welcome (theme-color-style welcome :bold t))
+         :welcome (theme-color-style welcome :bold t)
+         :header (theme-color-style (or header welcome) :bold t)
+         :user-border (theme-color-style (or user-border user) :bold t)
+         :assistant-border (theme-color-style (or assistant-border assistant))
+         :box-style (or box-style "rounded"))
    (when background
      (list :background (theme-color-style background :background t)))))
+
+(defparameter *option-page-size* 10
+  "Number of rows moved by PgUp/PgDn in vertical option lists.")
 
 (defparameter *theme-palettes*
   (list
    (list "nascence"
          (list :accent "1;36" :user "1;36" :assistant "1;35" :thinking "2;36"
                :tool "2" :border "2" :muted "2" :warning "1;33" :error "1;31"
-               :success "32" :input "1;37" :status "1" :welcome "1;36"))
+               :success "32" :input "1;37" :status "1" :welcome "1;36"
+               :header "1;36" :user-border "1;36" :assistant-border "1;35"
+               :box-style "rounded"))
    (list "ocean"
          (list :accent "1;34" :user "1;34" :assistant "1;36" :thinking "2;34"
                :tool "2" :border "34" :muted "2" :warning "1;33" :error "1;31"
-               :success "32" :input "1;37" :status "1" :welcome "1;36"))
+               :success "32" :input "1;37" :status "1" :welcome "1;36"
+               :header "1;36" :user-border "1;34" :assistant-border "1;36"
+               :box-style "rounded"))
    (list "forest"
          (list :accent "1;32" :user "1;32" :assistant "1;33" :thinking "2;32"
                :tool "2" :border "32" :muted "2" :warning "1;33" :error "1;31"
-               :success "32" :input "1;37" :status "1" :welcome "1;32"))
+               :success "32" :input "1;37" :status "1" :welcome "1;32"
+               :header "1;32" :user-border "1;32" :assistant-border "1;33"
+               :box-style "rounded"))
    (list "amber"
          (list :accent "1;33" :user "1;33" :assistant "1;35" :thinking "2;33"
                :tool "2" :border "33" :muted "2" :warning "1;33" :error "1;31"
-               :success "32" :input "1;37" :status "1" :welcome "1;33"))
+               :success "32" :input "1;37" :status "1" :welcome "1;33"
+               :header "1;33" :user-border "1;33" :assistant-border "1;35"
+               :box-style "rounded"))
    (list "mono"
          (list :accent "" :user "" :assistant "" :thinking "" :tool "" :border ""
                :muted "" :warning "" :error "" :success "" :input "" :status ""
-               :welcome ""))
+               :welcome "" :header "" :user-border "" :assistant-border ""
+               :box-style "ascii"))
    (list "light"
          (list :accent "34" :user "34" :assistant "35" :thinking "90"
                :tool "90" :border "90" :muted "90" :warning "33" :error "31"
-               :success "32" :input "30" :status "30" :welcome "34"))
+               :success "32" :input "30" :status "30" :welcome "34"
+               :header "34" :user-border "34" :assistant-border "35"
+               :box-style "square"))
    (list "github"
          (theme-hex-palette
           :accent "#58A6FF" :user "#79C0FF" :assistant "#D2A8FF"
           :thinking "#8B949E" :tool "#8B949E" :border "#6E7681"
           :muted "#8B949E" :warning "#D29922" :error "#F85149"
           :success "#3FB950" :input "#F0F6FC" :status "#C9D1D9"
-          :welcome "#58A6FF"))
+          :welcome "#58A6FF" :box-style "square"))
    (list "dracula"
          (theme-hex-palette
           :accent "#BD93F9" :user "#8BE9FD" :assistant "#FF79C6"
           :thinking "#6272A4" :tool "#6272A4" :border "#6272A4"
           :muted "#6272A4" :warning "#FFB86C" :error "#FF5555"
           :success "#50FA7B" :input "#F8F8F2" :status "#F8F8F2"
-          :welcome "#BD93F9" :background "#282A36"))
+          :welcome "#BD93F9" :box-style "double" :background "#282A36"))
    (list "gruvbox"
          (theme-hex-palette
           :accent "#FE8019" :user "#83A598" :assistant "#D3869B"
           :thinking "#928374" :tool "#928374" :border "#928374"
           :muted "#928374" :warning "#FABD2F" :error "#FB4934"
           :success "#B8BB26" :input "#EBDBB2" :status "#EBDBB2"
-          :welcome "#FE8019" :background "#282828"))
+          :welcome "#FE8019" :box-style "heavy" :background "#282828"))
    (list "iceberg"
          (theme-hex-palette
           :accent "#84A0C6" :user "#89B8C2" :assistant "#A093C7"
           :thinking "#6B7089" :tool "#6B7089" :border "#6B7089"
           :muted "#6B7089" :warning "#E2A478" :error "#E27878"
           :success "#B4BE82" :input "#C6C8D1" :status "#C6C8D1"
-          :welcome "#84A0C6" :background "#161821"))
+          :welcome "#84A0C6" :box-style "rounded" :background "#161821"))
    (list "moonfly"
          (theme-hex-palette
           :accent "#80A0FF" :user "#79DAC8" :assistant "#CF87E8"
           :thinking "#949494" :tool "#949494" :border "#949494"
           :muted "#949494" :warning "#E3C78A" :error "#FF5454"
           :success "#8CC85F" :input "#C8C8C8" :status "#C8C8C8"
-          :welcome "#80A0FF" :background "#1C1D22"))
+          :welcome "#80A0FF" :box-style "double" :background "#1C1D22"))
    (list "night-owl"
          (theme-hex-palette
           :accent "#82AAFF" :user "#7FDBCA" :assistant "#C792EA"
           :thinking "#637777" :tool "#637777" :border "#637777"
           :muted "#637777" :warning "#ECC48D" :error "#EF5350"
           :success "#ADDB67" :input "#D6DEEB" :status "#D6DEEB"
-          :welcome "#82AAFF" :background "#011627"))
+          :welcome "#82AAFF" :box-style "rounded" :background "#011627"))
    (list "nightly"
          (theme-hex-palette
           :accent "#8AB4F8" :user "#7CE0E8" :assistant "#C3A6FF"
           :thinking "#6B7280" :tool "#6B7280" :border "#6B7280"
           :muted "#6B7280" :warning "#F4C95D" :error "#F07178"
           :success "#A6E3A1" :input "#E6E6E6" :status "#E6E6E6"
-          :welcome "#8AB4F8" :background "#0B1021"))
+          :welcome "#8AB4F8" :box-style "dashed" :background "#0B1021"))
    (list "tokyo-night"
          (theme-hex-palette
           :accent "#7AA2F7" :user "#7DCFFF" :assistant "#BB9AF7"
           :thinking "#565F89" :tool "#565F89" :border "#565F89"
           :muted "#565F89" :warning "#E0AF68" :error "#F7768E"
           :success "#9ECE6A" :input "#C0CAF5" :status "#C0CAF5"
-          :welcome "#7AA2F7" :background "#1A1B26"))
+          :welcome "#7AA2F7" :box-style "square" :background "#1A1B26"))
    (list "afterglow"
          (theme-hex-palette
           :accent "#6C99BB" :user "#7DD6CF" :assistant "#9F4E85"
           :thinking "#707070" :tool "#707070" :border "#707070"
           :muted "#707070" :warning "#E5B567" :error "#AC4142"
           :success "#7E8E50" :input "#D0D0D0" :status "#D0D0D0"
-          :welcome "#6C99BB" :background "#212121"))
+          :welcome "#6C99BB" :box-style "heavy" :background "#212121"))
    (list "the-foundation"
          (theme-hex-palette
           :accent "#002FA7" :user "#F0F4FA" :assistant "#CDB272"
           :thinking "#6C7B9E" :tool "#6C7B9E" :border "#002FA7"
           :muted "#6C7B9E" :warning "#CDB272" :error "#BC1C26"
           :success "#CDB272" :input "#F0F4FA" :status "#F0F4FA"
-          :welcome "#002FA7"))
+          :welcome "#002FA7" :box-style "double"))
    (list "endfield"
          (theme-hex-palette
           :accent "#F2C900" :user "#D6DCE5" :assistant "#F2C900"
           :thinking "#5C687A" :tool "#5C687A" :border "#5C687A"
           :muted "#5C687A" :warning "#F2C900" :error "#BC1C26"
           :success "#D6DCE5" :input "#D6DCE5" :status "#F2C900"
-          :welcome "#F2C900" :background "#1B1F26"))
+          :welcome "#F2C900" :box-style "heavy" :background "#1B1F26"))
    (list "rhodes-island"
          (theme-hex-palette
           :accent "#4FC3F7" :user "#FFFFFF" :assistant "#FFD100"
           :thinking "#8FA3B0" :tool "#8FA3B0" :border "#4FC3F7"
           :muted "#8FA3B0" :warning "#FFD100" :error "#FF5252"
           :success "#4FC3F7" :input "#FFFFFF" :status "#FFFFFF"
-          :welcome "#4FC3F7")))
+          :welcome "#4FC3F7" :box-style "rounded")))
   "Theme palettes keyed by canonical theme name.")
+
+(defparameter *dialog-box-styles*
+  '(("rounded" . (:top-left "╭" :top-right "╮" :bottom-left "╰"
+                 :bottom-right "╯" :horizontal "─" :vertical "│"))
+    ("square" . (:top-left "┌" :top-right "┐" :bottom-left "└"
+                :bottom-right "┘" :horizontal "─" :vertical "│"))
+    ("double" . (:top-left "╔" :top-right "╗" :bottom-left "╚"
+                :bottom-right "╝" :horizontal "═" :vertical "║"))
+    ("heavy" . (:top-left "┏" :top-right "┓" :bottom-left "┗"
+               :bottom-right "┛" :horizontal "━" :vertical "┃"))
+    ("dashed" . (:top-left "┌" :top-right "┐" :bottom-left "└"
+                :bottom-right "┘" :horizontal "┄" :vertical "┆"))
+    ("ascii" . (:top-left "+" :top-right "+" :bottom-left "+"
+               :bottom-right "+" :horizontal "-" :vertical "|")))
+  "Named dialog box styles used by user/AI transcript boxes and modals.")
+
+(defun ui-box-style-name (ui)
+  (let* ((settings (ui-settings ui))
+         (configured (and settings (settings-dialog-style settings))))
+    (if (and configured (not (string= configured "theme")))
+        configured
+        (let* ((theme (and settings (settings-theme settings)))
+               (palette (second (assoc (or theme "nascence") *theme-palettes*
+                                       :test #'string=)))
+               (style (getf palette :box-style)))
+          (or style "rounded")))))
+
+(defun ui-box-style (ui)
+  (or (cdr (assoc (ui-box-style-name ui) *dialog-box-styles* :test #'string=))
+      (cdr (assoc "rounded" *dialog-box-styles* :test #'string=))))
 
 (defun ui-theme-style (ui role)
   (let* ((theme (and (ui-settings ui) (settings-theme (ui-settings ui))))
          (palette (second (assoc (or theme "nascence") *theme-palettes*
                                  :test #'string=))))
-    (or (getf palette role) (getf palette :muted) "2")))
+    (or (getf palette role)
+        (case role
+          (:header (getf palette :welcome))
+          (:user-border (getf palette :user))
+          (:assistant-border (getf palette :assistant))
+          (t nil))
+        (getf palette :muted) "2")))
 
 (defun paint-role (ui role text)
   (if (ui-color ui)
@@ -484,8 +539,12 @@
             (ui-last-size-check ui) (get-internal-real-time)))
     (setf (ui-fullscreen-p ui) t)
     (clear-pending-input)
-    (ui-write-raw ui (format nil "~C[?1049h~C[2J~C[H~C[?25l"
-                             #\Escape #\Escape #\Escape #\Escape))
+    (ui-write-raw ui
+                 (concat (format nil "~C[?1049h~C[2J~C[H~C[?25l"
+                                  #\Escape #\Escape #\Escape #\Escape)
+                          (when (and (ui-raw-mode-p ui) (not (windows-p)))
+                            (format nil "~C[?1000h~C[?1006h"
+                                    #\Escape #\Escape))))
     (setf (ui-scroll-offset ui) 0)))
 
 (defun ui-leave-fullscreen (ui)
@@ -496,8 +555,12 @@
           (ui-modal ui) nil
           (ui-busy-p ui) nil)
     (ignore-errors
-      (ui-write-raw ui (format nil "~C[0m~C[?25h~C[?1049l"
-                               #\Escape #\Escape #\Escape)))
+      (ui-write-raw ui
+                    (concat (when (not (windows-p))
+                              (format nil "~C[?1006l~C[?1000l"
+                                      #\Escape #\Escape))
+                            (format nil "~C[0m~C[?25h~C[?1049l"
+                                    #\Escape #\Escape #\Escape))))
     (terminal-raw-leave (ui-terminal-state ui))
     (setf (ui-raw-mode-p ui) nil
           (ui-terminal-state ui) nil)))
@@ -617,8 +680,13 @@
     (setf (ui-reasoning-open-p ui) nil)))
 
 (defun ui-skill-summary-line (skills)
-  (format nil "skills: ~{~A~^, ~}"
-          (mapcar #'skill-name (or skills (builtin-skills)))))
+  (let ((skills (or skills (builtin-skills))))
+    (cond
+      ((= (length skills) 1)
+       (skill-name (first skills)))
+      ((>= (length skills) 2)
+       (format nil "~D skills loaded" (length skills)))
+      (t "No skills loaded"))))
 
 (defun ui-help-hint-line ()
   "/help commands · Tab completes · Ctrl+E expand · quit")
@@ -634,7 +702,7 @@
         (progn
           (ui-fresh-line ui)
           (ui-write ui "~A~%"
-                    (paint-role ui :border +release-name+))
+                    (paint-role ui :header +release-name+))
           (ui-write ui "~A~%"
                     (paint-role ui :muted
                                 (strip-ansi (settings-workspace-line))))
@@ -642,9 +710,9 @@
                     (paint-role ui :muted
                                 (strip-ansi (settings-model-line settings))))
           (ui-write ui "~A~%"
-                    (paint-role ui :border skill-line))
+                    (paint-role ui :accent skill-line))
           (ui-write ui "~A~%~%"
-                    (paint-role ui :border (ui-help-hint-line)))))))
+                    (paint-role ui :muted (ui-help-hint-line)))))))
 
 (defun ui-prompt (ui)
   (unless (ui-fullscreen-p ui)
@@ -869,10 +937,16 @@
              (concat rendered "K"))))
       (t (format nil "~D" count)))))
 
-(defun format-cost-value (cost)
+(defun format-cost-value (cost &key (currency "USD"))
   (if (null cost)
       "n/a"
-      (format nil "$~,6F" cost)))
+      (format nil "~A~,6F" (currency-symbol currency) cost)))
+
+(defun format-usd-cost (cost currency)
+  "Format a USD cost converted into CURRENCY."
+  (if (null cost)
+      "n/a"
+      (format-cost-value (usd-to-currency cost currency) :currency currency)))
 
 (defun ui-status-parts (ui)
   "Return (values left right) for the bottom info bar."
@@ -882,27 +956,33 @@
          (model (or (settings-model settings) "(no model)"))
          (used (or (ui-context-used ui) 0))
          (limit (settings-context-length settings))
-         (cost (format-cost-value (ui-session-cost ui)))
+         (cost (format-usd-cost (ui-session-cost ui)
+                                (settings-currency settings)))
          (speed (settings-speed-label settings))
          (busy-prefix (if (and (ui-busy-p ui)
                                (ui-fullscreen-p ui)
                                (settings-terminal-progress settings))
                           "● " ""))
-         (left (if (and provider-object
-                        (not (provider-authorized-p provider-object)))
+         (authorized (and provider-object
+                          (provider-authorized-p provider-object)))
+         (left (if (not authorized)
                    "not logged in • run /login to get started"
                    (format nil "~A~A/~A • ~A • ~A"
                            busy-prefix provider model
                            (settings-thinking settings) speed)))
-         (right (format nil "~A/~A ~A"
-                        (format-compact-tokens used)
-                        (format-compact-tokens limit)
-                        cost)))
+         (right (if authorized
+                    (format nil "~A/~A ~A"
+                            (format-compact-tokens used)
+                            (format-compact-tokens limit)
+                            cost)
+                    "")))
     (values left right)))
 
 (defun ui-status-line (ui)
   (multiple-value-bind (left right) (ui-status-parts ui)
-    (format nil "~A · ~A" left right)))
+    (if (string-empty-p right)
+        left
+        (format nil "~A · ~A" left right))))
 
 (defun ui-status-bar-render (ui width)
   (multiple-value-bind (left right) (ui-status-parts ui)
@@ -920,18 +1000,50 @@
         (push wrapped lines)))
     (if lines (nreverse lines) (list ""))))
 
-(defun ui-box-lines (ui role header text width &key (prefix "│ "))
-  (let* ((width (max 16 width))
-         (inner (max 1 (- width (length prefix))))
+(defun ui-border-role (role)
+  (case role
+    (:user :user-border)
+    (:assistant :assistant-border)
+    (:welcome :header)
+    (t :border)))
+
+(defun ui-box-lines (ui role header text width &key (prefix nil))
+  (let* ((style (ui-box-style ui))
+         (top-left (getf style :top-left))
+         (top-right (getf style :top-right))
+         (bottom-left (getf style :bottom-left))
+         (bottom-right (getf style :bottom-right))
+         (horizontal (getf style :horizontal))
+         (vertical (getf style :vertical))
+         (box-width (max 16 width))
+         (inner-width (max 1 (- box-width 2)))
+         (body-prefix (or prefix (concat vertical " ")))
+         (inner (max 1 (- box-width (length body-prefix))))
          (wrapped (ui-wrap-plain text inner))
-         (lines '()))
-    (push (paint-role ui :border (truncate-string (format nil "╭─ ~A" header) width))
-          lines)
+         (border-role (ui-border-role role))
+         (label (truncate-string (format nil "~A" header)
+                                 (max 0 (- inner-width 3))))
+         (fill (max 0 (- inner-width 3 (length label))))
+         (top (concat (paint-role ui border-role
+                                  (concat top-left horizontal " "))
+                      (paint-role ui role label)
+                      (paint-role ui border-role " ")
+                      (paint-role ui border-role
+                                  (make-string fill
+                                               :initial-element
+                                               (char horizontal 0)))
+                      (paint-role ui border-role top-right)))
+         (lines (list top)))
     (dolist (line wrapped)
-      (push (concat (paint-role ui :border prefix)
+      (push (concat (paint-role ui border-role body-prefix)
                     (paint-role ui role line))
             lines))
-    (push (paint-role ui :border "╰─") lines)
+    (push (paint-role ui border-role
+                      (concat bottom-left
+                              (make-string (max 0 (- box-width 2))
+                                           :initial-element (char horizontal 0))
+                              bottom-right))
+          lines)
     (nreverse lines)))
 
 (defun ui-tool-entry-lines (ui entry width)
@@ -939,6 +1051,8 @@
          (name (or (getf meta :name) "tool"))
          (summary (or (getf meta :summary) (ui-entry-text entry) ""))
          (expanded (ui-thinking-expanded ui))
+         (vertical (getf (ui-box-style ui) :vertical))
+         (prefix (concat vertical " "))
          (line (if (string-empty-p summary)
                    name
                    (format nil "~A · ~A" name (first-line summary)))))
@@ -956,8 +1070,10 @@
                                    (format-duration-short (getf meta :elapsed)))
                            (write-string "… running" out)))))
           (ui-box-lines ui :tool (concat "⚙ " line) body width))
-        (list (concat (paint-role ui :border "│ ")
-                      (paint-role ui :tool (truncate-string (concat "⚙ " line) (- width 2))))))))
+        (list (concat (paint-role ui :border prefix)
+                      (paint-role ui :tool
+                                  (truncate-string (concat "⚙ " line)
+                                                   (- width (length prefix)))))))))
 
 (defun ui-entry-render-lines (ui entry width)
   (let* ((settings (ui-settings ui))
@@ -987,12 +1103,13 @@
                          "thinking · Ctrl+E to collapse"
                          text width
                          :prefix "┊ ")
-           (let ((count (length (strip-ansi text))))
+           (let ((count (length (strip-ansi text)))
+                 (vertical (getf (ui-box-style ui) :vertical)))
              (list (paint-role
                     ui :muted
                     (truncate-string
-                     (format nil "│ thinking · ~D chars hidden · Ctrl+E to expand"
-                             count)
+                     (format nil "~A thinking · ~D chars hidden · Ctrl+E to expand"
+                             vertical count)
                      width))))))
       (:tool
        (ui-tool-entry-lines ui entry width))
@@ -1043,43 +1160,57 @@
 
 ;;;; Completion rendering and input state
 
-(defun ui-completion-line (ui item width)
+(defun ui-completion-line (ui item width &key selected)
   (let* ((label (completion-item-label item))
          (description (completion-item-description item))
          (text (if (string-empty-p description)
-                   (format nil "  ~A" label)
-                   (format nil "  ~A — ~A" label description))))
-    (paint-role ui :accent (strip-ansi (truncate-string text width)))))
+                   (format nil "~A ~A" (if selected "▸" " ") label)
+                   (format nil "~A ~A — ~A"
+                           (if selected "▸" " ") label description))))
+    (paint-role ui (if selected :accent :muted)
+                (strip-ansi (truncate-string text width)))))
 
 (defun ui-completion-display-lines (ui width max-lines)
-  (let ((matches (ui-completion-matches ui)))
+  (let* ((cycle (ui-completion-cycle ui))
+         (matches (or cycle (ui-completion-matches ui))))
     (when (and (ui-completion-enabled-p ui)
                (ui-input-active-p ui)
                matches
                (> max-lines 0))
-      (let ((shown (min (length matches) max-lines))
-            (total (length matches)))
-        (if (> total max-lines)
-            (let ((visible-count (max 0 (1- max-lines))))
-              (append
-               (loop for item in (subseq matches 0 visible-count)
-                     collect (ui-completion-line ui item width))
-               (list (paint-role
-                      ui :muted
-                      (strip-ansi
-                       (truncate-string
-                        (if (zerop visible-count)
-                            (format nil "  ~A … (+~D more)"
-                                    (completion-item-label (first matches))
-                                    (1- total))
-                            (format nil "  … ~D more" (- total visible-count)))
-                        width))))))
-            (loop for item in (subseq matches 0 shown)
-                  collect (ui-completion-line ui item width)))))))
+      (let* ((total (length matches))
+             (selected (if (and cycle
+                                (< (ui-completion-cycle-index ui) total))
+                           (ui-completion-cycle-index ui)
+                           0))
+             (visible (if (> total max-lines) (max 1 (1- max-lines)) max-lines))
+             (start (if (> total visible)
+                        (max 0 (min (- total visible)
+                                    (- selected (floor visible 2))))
+                        0))
+             (end (min total (+ start visible)))
+             (lines
+               (loop for index from start below end
+                     for item = (nth index matches)
+                     collect (ui-completion-line ui item width
+                                                 :selected (= index selected)))))
+        (if (> total visible)
+            (append lines
+                    (list (paint-role
+                           ui :muted
+                           (strip-ansi
+                            (truncate-string
+                             (format nil "  … ~D more · Tab cycles"
+                                     (- total visible))
+                             width)))))
+            lines)))))
 
 (defun ui-input-render-values (ui width)
   "Return (values line cursor-column-1-based)."
-  (let* ((label (concat "╭─ " (ui-user-prompt-label ui)))
+  (let* ((style (ui-box-style ui))
+         (label (concat (getf style :top-left)
+                        (getf style :horizontal)
+                        " "
+                        (ui-user-prompt-label ui)))
          (label (if (> (length label) (max 1 (- width 2)))
                     (subseq label 0 (max 1 (- width 2)))
                     label))
@@ -1317,8 +1448,25 @@ queue when active. SECONDS is the readiness wait timeout."
            ((string= sequence "15~") :f5)
            ((string= sequence "1;5A") :ctrl-up)
            ((string= sequence "1;5B") :ctrl-down)
-           ((string-prefix-p "<64;" sequence) :wheel-up)
-           ((string-prefix-p "<65;" sequence) :wheel-down)
+           ((or (string-prefix-p "<64;" sequence)
+                (string-prefix-p "64;" sequence))
+            :wheel-up)
+           ((or (string-prefix-p "<65;" sequence)
+                (string-prefix-p "65;" sequence))
+            :wheel-down)
+           ((string= sequence "M")
+            ;; X10 mouse report: ESC [ M Cb Cx Cy.
+            (let ((button (ui-read-raw-char ui 0.05))
+                  (x (ui-read-raw-char ui 0.05))
+                  (y (ui-read-raw-char ui 0.05)))
+              (declare (ignore x y))
+              (if button
+                  (let ((code (logand (- (char-code button) 32) 255)))
+                    (cond
+                      ((= code 64) :wheel-up)
+                      ((= code 65) :wheel-down)
+                      (t :unknown)))
+                  :unknown)))
            (t :unknown))))
       ((char= next #\O)
        (let ((character (ui-read-raw-char ui 0.05)))
@@ -1389,7 +1537,14 @@ queue when active. SECONDS is the readiness wait timeout."
                                  :initial-element #\Space))))
 
 (defun ui-box-modal (ui title content-lines width)
-  (let* ((inner (max 20 (- (min width (- width 2)) 4)))
+  (let* ((style (ui-box-style ui))
+         (top-left (getf style :top-left))
+         (top-right (getf style :top-right))
+         (bottom-left (getf style :bottom-left))
+         (bottom-right (getf style :bottom-right))
+         (horizontal (getf style :horizontal))
+         (vertical (getf style :vertical))
+         (inner (max 20 (- (min width (- width 2)) 4)))
          (title-text (format nil " ~A " title))
          (all-lines (list title-text))
          (wrapped '()))
@@ -1406,23 +1561,30 @@ queue when active. SECONDS is the readiness wait timeout."
                       0)))
            (box-width (min width (+ visible-width 4)))
            (inner (max 1 (- box-width 4)))
-           (top (let* ((dashes (max 0 (- box-width (+ 3 (length title-text))))))
-                  (concat "╭─" (paint-role ui :accent title-text)
-                          (make-string dashes :initial-element #\─)
-                          "╮"))))
+           (label (truncate-string title-text (max 1 (- box-width 3))))
+           (fill (max 0 (- box-width 3 (length label))))
+           (top (concat (paint-role ui :border (concat top-left horizontal))
+                        (paint-role ui :accent label)
+                        (paint-role ui :border
+                                    (make-string fill
+                                                 :initial-element
+                                                 (char horizontal 0)))
+                        (paint-role ui :border top-right))))
       (cons
        top
        (append
         (mapcar (lambda (line)
-                  (concat (paint-role ui :border "│ ")
+                  (concat (paint-role ui :border (concat vertical " "))
                           (paint-role ui :muted
                                       (visible-pad line inner))
-                          (paint-role ui :border " │")))
+                          (paint-role ui :border (concat " " vertical))))
                 wrapped)
         (list (paint-role ui :border
-                          (concat "╰" (make-string (max 0 (- box-width 2))
-                                                   :initial-element #\─)
-                                  "╯"))))))))
+                          (concat bottom-left
+                                  (make-string (max 0 (- box-width 2))
+                                               :initial-element
+                                               (char horizontal 0))
+                                  bottom-right))))))))
 
 (defun ui-modal-render-lines (ui modal width screen-height)
   (let* ((kind (ui-modal-kind modal))
@@ -1466,7 +1628,7 @@ queue when active. SECONDS is the readiness wait timeout."
                content))
        (push "" content)
        (push (paint-role ui :muted
-                         "↑/↓ or type index · Enter select · Esc cancel")
+                         "↑/↓ or PgUp/PgDn · number · Enter select · Esc cancel")
              content))
       ((eq kind :prompt)
        (dolist (line (split-lines (strip-ansi (or (ui-modal-message modal) ""))))
@@ -1522,13 +1684,8 @@ queue when active. SECONDS is the readiness wait timeout."
            (push (paint-role ui :error (ui-modal-error-message modal)) content))
          (push "" content)
          (push (paint-role ui :muted
-                           "↑/↓ navigate · ←/→ or Enter change · Esc close")
+                           "↑/↓ or PgUp/PgDn navigate · ←/→ or Enter change · Esc close")
                content))))
-    (when (and (eq kind :settings)
-               (ui-modal-editing-key modal))
-      (setf content (remove-if (lambda (line)
-                                 (search "Editing:" line))
-                               content)))
     (let* ((max-content (max 1 (- screen-height 4)))
            (content (if (> (length content) max-content)
                         (subseq content 0 max-content)
@@ -1623,13 +1780,29 @@ queue when active. SECONDS is the readiness wait timeout."
                             (when (<= 0 index (1- (length options)))
                               (return index)))
                           (return (ui-modal-selected modal)))))
-                   ((eq event :up)
+                   ((or (eq event :up) (eq event :wheel-up))
                     (setf (ui-modal-selected modal)
                           (mod (1- (ui-modal-selected modal)) (length options))
                           (ui-modal-digit-buffer modal) nil))
-                   ((eq event :down)
+                   ((or (eq event :down) (eq event :wheel-down))
                     (setf (ui-modal-selected modal)
                           (mod (1+ (ui-modal-selected modal)) (length options))
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :page-up)
+                    (setf (ui-modal-selected modal)
+                          (mod (- (ui-modal-selected modal) *option-page-size*)
+                               (length options))
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :page-down)
+                    (setf (ui-modal-selected modal)
+                          (mod (+ (ui-modal-selected modal) *option-page-size*)
+                               (length options))
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :home)
+                    (setf (ui-modal-selected modal) 0
+                          (ui-modal-digit-buffer modal) nil))
+                   ((eq event :end)
+                    (setf (ui-modal-selected modal) (1- (length options))
                           (ui-modal-digit-buffer modal) nil))
                    ((eq event :backspace)
                     (let ((buffer (or (ui-modal-digit-buffer modal) "")))
@@ -1660,7 +1833,7 @@ queue when active. SECONDS is the readiness wait timeout."
                    :specs specs
                    :selected 0
                    :scroll 0
-                   :help "↑/↓ · ←/→ · Enter · Esc"))
+                   :help "↑/↓ or PgUp/PgDn navigate · ←/→ or Enter change · Esc close"))
            (changed nil))
       (setf *watcher-paused* t
             (ui-modal ui) modal)
@@ -1694,11 +1867,6 @@ queue when active. SECONDS is the readiness wait timeout."
                (loop
                  (let ((event (ui-read-key-event ui)))
                    (cond
-                     ((or (eq event :escape)
-                          (and (characterp event)
-                               (char= (char-downcase event) #\q)
-                               (null (ui-modal-editing-key modal))))
-                      (return))
                      ((ui-modal-editing-key modal)
                       (cond
                         ((eq event :enter)
@@ -1719,17 +1887,30 @@ queue when active. SECONDS is the readiness wait timeout."
                          (setf (ui-modal-edit-text modal)
                                (concat (ui-modal-edit-text modal)
                                        (string event))))))
-                     ((or (eq event :up)
+                     ((or (eq event :escape)
+                          (and (characterp event)
+                               (char= (char-downcase event) #\q)))
+                      (return))
+                     ((or (eq event :up) (eq event :wheel-up)
                           (and (characterp event)
                                (char= (char-downcase event) #\k)))
                       (setf (ui-modal-selected modal)
                             (max 0 (1- (ui-modal-selected modal)))))
-                     ((or (eq event :down)
+                     ((or (eq event :down) (eq event :wheel-down)
                           (and (characterp event)
                                (char= (char-downcase event) #\j)))
                       (setf (ui-modal-selected modal)
                             (min (1- (length specs))
                                  (1+ (ui-modal-selected modal)))))
+                     ((eq event :page-up)
+                      (setf (ui-modal-selected modal)
+                            (max 0 (- (ui-modal-selected modal)
+                                      *option-page-size*))))
+                     ((eq event :page-down)
+                      (setf (ui-modal-selected modal)
+                            (min (1- (length specs))
+                                 (+ (ui-modal-selected modal)
+                                    *option-page-size*))))
                      ((eq event :home)
                       (setf (ui-modal-selected modal) 0))
                      ((eq event :end)
@@ -1758,8 +1939,8 @@ queue when active. SECONDS is the readiness wait timeout."
                      (t nil))
                    (ui-render ui))))
           (setf *watcher-paused* previous-paused)
-          (ui-modal-close ui)
-          changed)))))
+          (ui-modal-close ui))
+        changed))))
 
 (defun ui-confirm (ui prompt-text &key (title "Permission required"))
   (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
@@ -1879,10 +2060,14 @@ Returns the entered string, or NIL when the user cancels."
                  (ui-cycle-completion ui 1))
                 ((ui-history-navigate ui 1))
                 (t (ui-scroll-conversation ui -3))))
-             ((or (eq event :page-up) (eq event :wheel-up))
+             ((eq event :page-up)
               (ui-scroll-conversation ui 10))
-             ((or (eq event :page-down) (eq event :wheel-down))
+             ((eq event :page-down)
               (ui-scroll-conversation ui -10))
+             ((eq event :wheel-up)
+              (ui-scroll-conversation ui 3))
+             ((eq event :wheel-down)
+              (ui-scroll-conversation ui -3))
              ((eq event :ctrl-up)
               (ui-scroll-conversation ui 3))
              ((eq event :ctrl-down)
@@ -2017,7 +2202,7 @@ otherwise uses canonical read-line."
                            ui :accent
                            (strip-ansi (truncate-string update-status width)))
                           (paint-role
-                           ui :border
+                           ui :header
                            (strip-ansi
                             (truncate-string
                              (format nil "~A · ~A~A"

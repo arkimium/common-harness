@@ -374,9 +374,7 @@ it so legacy 0.0.2-patchN releases remain newer than 0.0.2."
         (sb-posix:rename (uiop:native-namestring temporary)
                          (uiop:native-namestring target))
         #-(and sbcl (not win32))
-        (progn
-          (ignore-errors (delete-file target))
-          (uiop:rename-file-overwriting-target temporary target))
+        (move-file-overwriting-target temporary target)
       (error (condition)
         (ignore-errors (delete-file temporary))
         (error 'common-harness-error

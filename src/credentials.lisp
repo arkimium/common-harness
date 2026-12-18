@@ -84,5 +84,5 @@
                             :external-format :utf-8)
       (write-string text stream))
     (protect-file temporary)
-    (uiop:rename-file-overwriting-target temporary path))
+    (move-file-overwriting-target temporary path))
   store)

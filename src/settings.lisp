@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.3-rc2")
-(defparameter +release-name+ "Common Harness v0.0.3-rc2 - NASCENSE-2")
-(defparameter *user-agent* "common-harness/0.0.3-rc2")
+(defparameter +version+ "0.0.4")
+(defparameter +release-name+ "Common Harness v0.0.4 - NASCENSE-3")
+(defparameter *user-agent* "common-harness/0.0.4")
 
 ;;;; Provider catalog
 
@@ -240,7 +240,7 @@
     :headers (list (cons "User-Agent" *user-agent*)))
    (make-provider
     :name "deepseek" :label "DeepSeek" :api "openai"
-    :base-url "https://api.deepseek.com"
+    :base-url "https://api.deepseek.com/v1"
     :api-key-envs '("DEEPSEEK_API_KEY")
     :default-model "deepseek-v4-pro"
     :max-tokens-param "max_tokens"
@@ -548,12 +548,24 @@
              (unless (hash-table-p object)
                (error 'settings-error
                       :message (format nil "~A must be an object with input and output numbers." label)))
-             (let ((input (settings-number-or-nil object "input"))
-                   (output (settings-number-or-nil object "output")))
+             (let* ((input (settings-number-or-nil object "input"))
+                    (output (settings-number-or-nil object "output"))
+                    (currency-value (jget object "currency"))
+                    (currency
+                      (cond
+                        ((or (null currency-value) (eq currency-value :null)
+                             (eq currency-value :common-harness-missing))
+                         "USD")
+                        (t
+                         (or (parse-currency-code currency-value)
+                             (error 'settings-error
+                                    :message (format nil "~A.currency must be one of: ~{~A~^, ~}."
+                                                     label *supported-currencies*)))))))
                (unless (and input output)
                  (error 'settings-error
                         :message (format nil "~A needs numeric input and output prices per 1M tokens." label)))
-               (cons (float input 1.0d0) (float output 1.0d0)))))
+               (cons (currency-to-usd input currency)
+                     (currency-to-usd output currency)))))
     (let ((pricing (jget override "pricing")))
       (when pricing
         (let ((pair (pricing-pair pricing "provider.pricing")))
@@ -700,7 +712,13 @@
   credentials
   color
   theme
+  currency
+  dialog-style
   auto-compaction
+  compression
+  compression-threshold
+  compression-keep-turns
+  compression-max-tokens
   notices
   warnings
   hide-thinking
@@ -745,7 +763,7 @@
                             :external-format :utf-8)
       (write-string text stream))
     (protect-file temporary)
-    (uiop:rename-file-overwriting-target temporary path)))
+    (move-file-overwriting-target temporary path)))
 
 (defun default-settings-object ()
   (jobj "provider" "deepseek"
@@ -757,7 +775,13 @@
                       "max_steps" 24
                       "max_tokens" 8192)
         "theme" "nascence"
+        "currency" "USD"
+        "dialog_style" "theme"
         "auto_compaction" t
+        "compression" "auto"
+        "compression_threshold" 70
+        "compression_keep_turns" 2
+        "compression_max_tokens" 1024
         "notices" t
         "warnings" t
         "hide_thinking" :false
@@ -883,6 +907,92 @@
        (error 'settings-error
               :message (format nil "Theme must be one of: ~{~A~^, ~} (got ~S)."
                                *theme-names* value))))))
+
+(defun normalize-currency (value)
+  (let ((code (parse-currency-code value)))
+    (unless code
+      (error 'settings-error
+             :message (format nil "Currency must be one of: ~{~A~^, ~} (got ~S)."
+                              *supported-currencies* value)))
+    code))
+
+(defparameter *dialog-style-names*
+  '("theme" "rounded" "square" "double" "heavy" "dashed" "ascii"))
+
+(defun normalize-dialog-style (value)
+  (let ((normalized
+          (string-downcase
+           (substitute #\- #\_ (trim-string (format nil "~A" (or value "theme")))))))
+    (unless (member normalized *dialog-style-names* :test #'string=)
+      (error 'settings-error
+             :message (format nil "Dialog style must be one of: ~{~A~^, ~} (got ~S)."
+                              *dialog-style-names* value)))
+    normalized))
+
+(defun normalize-compression-mode (value)
+  (cond
+    ((eq value t) "on")
+    ((or (null value) (eq value :false) (eq value :null)) "off")
+    ((stringp value)
+     (let ((normalized (string-downcase (trim-string value))))
+       (cond
+         ((string= normalized "auto") "auto")
+         ((member normalized '("on" "true" "yes" "enabled" "enable" "1")
+                  :test #'string=)
+          "on")
+         ((member normalized '("off" "false" "no" "disabled" "disable" "0")
+                  :test #'string=)
+          "off")
+         (t
+          (error 'settings-error
+                 :message (format nil "Compression mode must be auto, on, or off (got ~S)."
+                                  value))))))
+    (t
+     (error 'settings-error
+            :message (format nil "Compression mode must be auto, on, or off (got ~S)."
+                             value)))))
+
+(defun parse-compression-integer (value)
+  (cond
+    ((integerp value) value)
+    ((floatp value)
+     (if (= value (truncate value)) (truncate value) nil))
+    (t
+     (let ((text (trim-string (format nil "~A" value))))
+       (when (string-suffix-p "%" text)
+         (setf text (trim-string (subseq text 0 (1- (length text))))))
+       (handler-case (parse-integer text)
+         (error () nil))))))
+
+(defun normalize-compression-threshold (value)
+  (let ((number (parse-compression-integer value)))
+    (unless (and (integerp number) (<= 1 number 99))
+      (error 'settings-error
+             :message (format nil "Compression threshold must be a percentage between 1 and 99 (got ~S)."
+                              value)))
+    number))
+
+(defun normalize-compression-keep-turns (value)
+  (let ((number (parse-compression-integer value)))
+    (unless (and (integerp number) (<= 1 number 50))
+      (error 'settings-error
+             :message (format nil "Compression keep_turns must be an integer between 1 and 50 (got ~S)."
+                              value)))
+    number))
+
+(defun normalize-compression-max-tokens (value)
+  (let ((number (parse-compression-integer value)))
+    (unless (and (integerp number) (<= 64 number 16384))
+      (error 'settings-error
+             :message (format nil "Compression max_tokens must be an integer between 64 and 16384 (got ~S)."
+                              value)))
+    number))
+
+(defun raw-first-present (raw keys)
+  (dolist (key keys :common-harness-missing)
+    (let ((value (jget raw key :common-harness-missing)))
+      (unless (eq value :common-harness-missing)
+        (return-from raw-first-present value)))))
 
 (defun normalize-transport (value)
   (let ((normalized (string-downcase (trim-string (or value "")))))
@@ -1107,8 +1217,45 @@
                      (credentials (load-credential-store credentials-path))
                      (theme (normalize-theme
                              (raw-string-option raw "theme" "nascence" "theme")))
+                     (currency
+                       (normalize-currency
+                        (raw-string-option raw "currency" "USD")))
+                     (dialog-style
+                       (normalize-dialog-style
+                        (raw-string-option raw "dialog_style" "theme")))
                      (auto-compaction
                        (raw-boolean-option raw "auto_compaction" t "auto_compaction"))
+                     (compression
+                       (let ((value (raw-first-present
+                                     raw
+                                     '("compression" "context_compression"
+                                       "compression_mode"))))
+                         (normalize-compression-mode
+                          (if (eq value :common-harness-missing) "auto" value))))
+                     (compression-threshold
+                       (normalize-compression-threshold
+                        (let ((value (raw-first-present
+                                      raw
+                                      '("compression_threshold"
+                                        "context_compression_threshold"
+                                        "compression_threshold_percent"
+                                        "compression_percent"))))
+                          (if (eq value :common-harness-missing) 70 value))))
+                     (compression-keep-turns
+                       (normalize-compression-keep-turns
+                        (let ((value (raw-first-present
+                                      raw
+                                      '("compression_keep_turns"
+                                        "context_compression_keep_turns"
+                                        "compression_keep"))))
+                          (if (eq value :common-harness-missing) 2 value))))
+                     (compression-max-tokens
+                       (normalize-compression-max-tokens
+                        (let ((value (raw-first-present
+                                      raw
+                                      '("compression_max_tokens"
+                                        "context_compression_max_tokens"))))
+                          (if (eq value :common-harness-missing) 1024 value))))
                      (notices (raw-boolean-option raw "notices" t "notices"))
                      (warnings (raw-boolean-option raw "warnings" t "warnings"))
                      (hide-thinking
@@ -1165,7 +1312,13 @@
                          :color (and (not no-color)
                                       (settings-boolean ui "color" t))
                          :theme theme
+                         :currency currency
+                         :dialog-style dialog-style
                          :auto-compaction auto-compaction
+                         :compression compression
+                         :compression-threshold compression-threshold
+                         :compression-keep-turns compression-keep-turns
+                         :compression-max-tokens compression-max-tokens
                          :notices notices
                          :warnings warnings
                          :hide-thinking hide-thinking
@@ -1351,6 +1504,16 @@ Returns the normalized value."
            (setf (settings-theme settings) theme)
            (persist "theme" theme)
            theme))
+        ((string= normalized-key "currency")
+         (let ((currency (normalize-currency value)))
+           (setf (settings-currency settings) currency)
+           (persist "currency" currency)
+           currency))
+        ((string= normalized-key "dialog_style")
+         (let ((style (normalize-dialog-style value)))
+           (setf (settings-dialog-style settings) style)
+           (persist "dialog_style" style)
+           style))
         ((string= normalized-key "transport")
          (let ((transport (normalize-transport (format nil "~A" value))))
            (setf (settings-transport settings) transport)
@@ -1383,6 +1546,33 @@ Returns the normalized value."
          (let ((enabled (parse-setting-boolean value)))
            (set-settings-color settings enabled)
            enabled))
+        ((member normalized-key
+                 '("compression" "context_compression" "compression_mode")
+                 :test #'string=)
+         (let ((mode (normalize-compression-mode value)))
+           (setf (settings-compression settings) mode)
+           (persist "compression" mode)
+           mode))
+        ((member normalized-key
+                 '("compression_threshold" "compression_threshold_percent"
+                   "context_compression_threshold")
+                 :test #'string=)
+         (let ((threshold (normalize-compression-threshold value)))
+           (setf (settings-compression-threshold settings) threshold)
+           (persist "compression_threshold" threshold)
+           threshold))
+        ((member normalized-key
+                 '("compression_keep_turns" "compression_keep")
+                 :test #'string=)
+         (let ((keep (normalize-compression-keep-turns value)))
+           (setf (settings-compression-keep-turns settings) keep)
+           (persist "compression_keep_turns" keep)
+           keep))
+        ((string= normalized-key "compression_max_tokens")
+         (let ((max-tokens (normalize-compression-max-tokens value)))
+           (setf (settings-compression-max-tokens settings) max-tokens)
+           (persist "compression_max_tokens" max-tokens)
+           max-tokens))
         ((member normalized-key
                  '("auto_compaction" "notices" "warnings" "hide_thinking"
                    "session_sharing" "terminal_progress" "prompt_history"
@@ -1418,8 +1608,24 @@ Returns the normalized value."
   (let ((normalized-key (normalize-setting-key key)))
     (cond
       ((string= normalized-key "theme") (settings-theme settings))
+      ((string= normalized-key "currency") (settings-currency settings))
+      ((string= normalized-key "dialog_style") (settings-dialog-style settings))
       ((string= normalized-key "auto_compaction") (settings-auto-compaction settings))
-      ((string= normalized-key "notices") (settings-notices settings))
+       ((member normalized-key
+                '("compression" "context_compression" "compression_mode")
+                :test #'string=)
+        (settings-compression settings))
+       ((member normalized-key
+                '("compression_threshold" "compression_threshold_percent"
+                  "context_compression_threshold")
+                :test #'string=)
+        (settings-compression-threshold settings))
+       ((member normalized-key '("compression_keep_turns" "compression_keep")
+                :test #'string=)
+        (settings-compression-keep-turns settings))
+       ((string= normalized-key "compression_max_tokens")
+        (settings-compression-max-tokens settings))
+       ((string= normalized-key "notices") (settings-notices settings))
       ((string= normalized-key "warnings") (settings-warnings settings))
       ((string= normalized-key "hide_thinking") (settings-hide-thinking settings))
       ((string= normalized-key "http_idle_timeout") (settings-http-idle-timeout settings))
@@ -1551,7 +1757,7 @@ Returns the normalized value."
           (settings-thinking settings)))
 
 (defun settings-description (settings)
-  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%auto_compaction: ~:[off~;on~]~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%fast_mode: ~:[off~;on~]~%ultrafast_mode: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
+  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%currency: ~A~%dialog_style: ~A~%auto_compaction: ~:[off~;on~]~%compression: ~A~%compression_threshold: ~D%~%compression_keep_turns: ~D~%compression_max_tokens: ~D~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%fast_mode: ~:[off~;on~]~%ultrafast_mode: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
           (settings-workspace-line)
           (settings-model-line settings)
           (settings-identity-user settings)
@@ -1564,7 +1770,13 @@ Returns the normalized value."
           (settings-context-length settings)
           (settings-permissions settings)
           (settings-theme settings)
+          (settings-currency settings)
+          (settings-dialog-style settings)
           (settings-auto-compaction settings)
+          (settings-compression settings)
+          (settings-compression-threshold settings)
+          (settings-compression-keep-turns settings)
+          (settings-compression-max-tokens settings)
           (settings-notices settings)
           (settings-warnings settings)
           (settings-hide-thinking settings)

@@ -11,7 +11,8 @@
   (:report (lambda (condition stream)
              (write-string (common-harness-error-message condition) stream))))
 
-(define-condition provider-error (common-harness-error) ())
+(define-condition provider-error (common-harness-error)
+  ((status :initarg :status :initform nil :reader provider-error-status)))
 (define-condition tool-error (common-harness-error) ())
 (define-condition settings-error (common-harness-error) ())
 (define-condition harness-interrupted (common-harness-error) ())
@@ -91,6 +92,42 @@
 
 (defun trim-string (string)
   (string-trim '(#\Space #\Tab #\Newline #\Return) string))
+
+;;;; Currency helpers (costs are stored and calculated in USD)
+
+(defparameter *supported-currencies* '("USD" "CNY" "EUR" "GBP"))
+
+(defparameter *currency-rates-per-usd*
+  '(("USD" . 1.0d0)
+    ("CNY" . 7.25d0)
+    ("EUR" . 0.92d0)
+    ("GBP" . 0.79d0)))
+
+(defun parse-currency-code (value)
+  "Return the canonical uppercase currency code, or NIL when unsupported."
+  (let ((code (string-upcase (trim-string (format nil "~A" (or value ""))))))
+    (and (member code *supported-currencies* :test #'string=)
+         code)))
+
+(defun currency-symbol (code)
+  (let ((parsed (parse-currency-code code)))
+    (cond
+      ((string= parsed "CNY") "¥")
+      ((string= parsed "EUR") "€")
+      ((string= parsed "GBP") "£")
+      (t "$"))))
+
+(defun currency-per-usd (code)
+  (or (cdr (assoc (or (parse-currency-code code) "USD")
+                  *currency-rates-per-usd*
+                  :test #'string=))
+      1.0d0))
+
+(defun usd-to-currency (amount code)
+  (* (float amount 1.0d0) (currency-per-usd code)))
+
+(defun currency-to-usd (amount code)
+  (/ (float amount 1.0d0) (currency-per-usd code)))
 
 (defun split-string (string delimiter)
   (let ((parts '())

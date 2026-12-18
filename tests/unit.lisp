@@ -92,7 +92,16 @@
     (check-equal "ask" (settings-permissions fresh)
                  "default permissions")
     (check-equal "nascence" (settings-theme fresh) "default theme")
+    (check-equal "USD" (settings-currency fresh) "default currency")
+    (check-equal "theme" (settings-dialog-style fresh) "default dialog style")
     (check-equal t (settings-auto-compaction fresh) "default auto compaction")
+    (check-equal "auto" (settings-compression fresh) "default compression mode")
+    (check-equal 70 (settings-compression-threshold fresh)
+                 "default compression threshold 70%")
+    (check-equal 2 (settings-compression-keep-turns fresh)
+                 "default compression keep turns")
+    (check-equal 1024 (settings-compression-max-tokens fresh)
+                 "default compression max tokens")
     (check-equal t (settings-notices fresh) "default notices")
     (check-equal t (settings-warnings fresh) "default warnings")
     (ok (null (settings-hide-thinking fresh)) "default thinking visible")
@@ -575,6 +584,27 @@ SECRET_SKILL_TOKEN
       (check-equal "1.5K" (format-compact-tokens 1500) "compact 1.5K")
       (check-equal "128K" (format-compact-tokens 128000) "compact 128K")
       (check-equal "$0.005523" (format-cost-value 0.005523d0) "cost format")
+      (check-equal "¥0.005523"
+                   (format-cost-value 0.005523d0 :currency "CNY")
+                   "CNY cost format")
+      (check-equal "€0.005523"
+                   (format-cost-value 0.005523d0 :currency "EUR")
+                   "EUR cost format")
+      (check-equal "£0.005523"
+                   (format-cost-value 0.005523d0 :currency "GBP")
+                   "GBP cost format")
+      (check-equal "$1.000000" (format-usd-cost 1.0d0 "USD")
+                   "USD conversion")
+      (check-equal "¥7.250000" (format-usd-cost 1.0d0 "CNY")
+                   "CNY conversion")
+      (check-equal "€0.920000" (format-usd-cost 1.0d0 "EUR")
+                   "EUR conversion")
+      (check-equal "£0.790000" (format-usd-cost 1.0d0 "GBP")
+                   "GBP conversion")
+      (setf (settings-currency settings) "CNY")
+      (ok (search "¥0.089175" (ui-status-line ui))
+          "status line shows cost in selected currency")
+      (setf (settings-currency settings) "USD")
       (let ((ui2 (make-ui (load-settings
                            :settings-path
                            (merge-pathnames "settings.json" root)))))
@@ -810,7 +840,14 @@ SECRET_SKILL_TOKEN
                     (jobj "lab"
                           (jobj "api" "openai"
                                 "base_url" "http://127.0.0.1:1/v1"
-                                "model" "lab-model")))))
+                                "model" "lab-model"))))
+         (*provider-model-fetcher*
+           (lambda (provider &key idle-timeout)
+             (declare (ignore idle-timeout))
+             (unless (string= (provider-credential-key provider)
+                              "sk-dialog-key")
+               (error 'provider-error :status 401 :message "HTTP 401"))
+             nil)))
     (write-json-file path raw)
     (let* ((settings (load-settings :settings-path path))
            (ui (make-ui settings :stream (make-string-output-stream)))
@@ -835,7 +872,107 @@ SECRET_SKILL_TOKEN
                           "login dialog selects thinking level")
              (check-equal "fast" (settings-speed-label settings)
                           "login dialog selects compute speed"))
-        (clear-pending-input)))))
+        (clear-pending-input))))
+  (labels ((make-login-runtime (path provider)
+             (write-json-file
+              path
+              (jobj "provider" provider
+                    "providers"
+                    (jobj "lab"
+                          (jobj "api" "openai"
+                                "base_url" "http://127.0.0.1:1/v1"
+                                "model" "lab-model"))))
+             (let* ((settings (load-settings :settings-path path))
+                    (stream (make-string-output-stream))
+                    (ui (make-ui settings :stream stream))
+                    (runtime (make-runtime :settings settings :ui ui
+                                           :cli (make-cli :skills-dirs '())
+                                           :system "" :messages nil)))
+               (setf (ui-fullscreen-p ui) t
+                     (ui-raw-mode-p ui) t
+                     (ui-width ui) 90
+                     (ui-height ui) 28)
+               (list settings ui runtime stream))))
+    (destructuring-bind (settings ui runtime stream)
+        (make-login-runtime
+         (merge-pathnames "login-cancel-settings.json" root) "lab")
+      (declare (ignore settings))
+      (clear-pending-input)
+      (queue-input-char #\Escape)
+      (let ((*provider-model-fetcher*
+              (lambda (provider &key idle-timeout)
+                (declare (ignore provider idle-timeout))
+                (error 'provider-error :status 401 :message "HTTP 401"))))
+        (unwind-protect
+             (progn
+               (check-equal nil (handle-command runtime "/login lab bad-key")
+                            "cancelled re-entry returns to main interface")
+               (ok (null (ui-modal ui)) "re-entry cancel closes popup")
+               (let ((text (strip-ansi (get-output-stream-string stream))))
+                 (ok (search "Your lab API Key is invalid. Please re-enter the API Key or switch another provider to log in." text)
+                     "invalid key message displayed")
+                 (ok (search "Login cancelled." text)
+                     "cancel notice displayed")))
+          (clear-pending-input))))
+    (destructuring-bind (settings ui runtime stream)
+        (make-login-runtime
+         (merge-pathnames "login-retry-settings.json" root) "openai")
+      (clear-pending-input)
+      (dolist (character (coerce (format nil "sk-retry-key~%3~%2~%") 'list))
+        (queue-input-char character))
+      (let ((*provider-model-fetcher*
+              (lambda (provider &key idle-timeout)
+                (declare (ignore idle-timeout))
+                (if (string= (provider-credential-key provider) "sk-retry-key")
+                    nil
+                    (error 'provider-error :status 401 :message "HTTP 401")))))
+        (unwind-protect
+             (progn
+               (handle-command runtime "/login lab bad-key")
+               (check-equal "sk-retry-key"
+                            (provider-api-key
+                             (lookup-provider (settings-providers settings) "lab"))
+                            "re-entered valid key saved after retry")
+               (check-equal "lab" (settings-provider-name settings)
+                            "login switches to verified provider")
+               (check-equal "max" (settings-thinking settings)
+                            "retry dialog selects thinking level")
+               (let ((text (strip-ansi (get-output-stream-string stream))))
+                 (ok (search "Verifying API Key" text)
+                     "verifying message displayed")
+                 (ok (search "Your lab API Key is valid! Saving to the configuration file"
+                             text)
+                     "valid key message displayed")
+                 (ok (search "Fetching Model Index..." text)
+                     "LLM index fetch follows verification")))
+          (clear-pending-input)))))
+  (let* ((settings (load-settings
+                    :settings-path (merge-pathnames "verify-settings.json" root)))
+         (provider (lookup-provider (settings-providers settings) "openai"))
+         (seen-key nil)
+         (*provider-model-fetcher*
+           (lambda (candidate &key idle-timeout)
+             (declare (ignore idle-timeout))
+             (setf seen-key (provider-credential-key candidate))
+             (when (string= seen-key "sk-valid")
+               '("model-a" "model-b")))))
+    (check-equal '("model-a" "model-b")
+                 (verify-provider-api-key provider "sk-valid")
+                 "verification returns fetched LLM index")
+    (check-equal "sk-valid" seen-key "verification checks candidate key")
+    (ok (null (provider-credential-key provider))
+        "verification does not mutate provider")
+    (let* ((provider (clone-provider provider))
+           (*provider-model-fetcher*
+             (lambda (candidate &key idle-timeout)
+               (declare (ignore candidate idle-timeout))
+               (error 'provider-error :status 401 :message "HTTP 401"))))
+      (check-equal (provider-error-status
+                    (handler-case
+                        (progn (verify-provider-api-key provider "sk-bad") nil)
+                      (provider-error (condition) condition)))
+                   401
+                   "invalid key error carries HTTP status"))))
 
 (defun session-tests (root)
   (format t "~%-- Sessions --~%")
@@ -981,6 +1118,24 @@ SECRET_SKILL_TOKEN
                  "set fast_mode option")
     (check-equal t (set-settings-option settings "ultrafast_mode" "on")
                  "set ultrafast_mode option")
+    (check-equal "on"
+                 (set-settings-option settings "compression" "on")
+                 "set compression option")
+    (check-equal 55
+                 (set-settings-option settings "compression_threshold" "55%")
+                 "set compression_threshold option")
+    (check-equal 3
+                 (set-settings-option settings "compression_keep_turns" "3")
+                 "set compression_keep_turns option")
+    (check-equal 512
+                 (set-settings-option settings "compression_max_tokens" "512")
+                 "set compression_max_tokens option")
+    (check-equal "CNY"
+                 (set-settings-option settings "currency" "cny")
+                 "set currency option")
+    (check-equal "double"
+                 (set-settings-option settings "dialog_style" "double")
+                 "set dialog_style option")
     (let ((reloaded (load-settings :settings-path path)))
       (check-equal "ocean" (settings-theme reloaded) "theme persisted")
       (ok (null (settings-auto-compaction reloaded)) "auto_compaction persisted")
@@ -1005,7 +1160,26 @@ SECRET_SKILL_TOKEN
       (ok (search "theme: ocean" (settings-description reloaded))
           "settings description includes theme")
       (ok (search "follow_up_mode: manual" (settings-description reloaded))
-          "settings description includes follow_up_mode"))
+          "settings description includes follow_up_mode")
+      (ok (search "compression: on" (settings-description reloaded))
+          "settings description includes compression")
+      (ok (search "compression_threshold: 55%" (settings-description reloaded))
+          "settings description includes compression threshold")
+      (check-equal "on" (settings-compression reloaded)
+                   "compression persisted")
+      (check-equal 55 (settings-compression-threshold reloaded)
+                   "compression threshold persisted")
+      (check-equal 3 (settings-compression-keep-turns reloaded)
+                   "compression keep turns persisted")
+      (check-equal 512 (settings-compression-max-tokens reloaded)
+                   "compression max tokens persisted")
+      (check-equal "CNY" (settings-currency reloaded) "currency persisted")
+      (check-equal "double" (settings-dialog-style reloaded)
+                   "dialog style persisted")
+      (ok (search "currency: CNY" (settings-description reloaded))
+          "settings description includes currency")
+      (ok (search "dialog_style: double" (settings-description reloaded))
+          "settings description includes dialog style"))
     (ok (handler-case
             (progn (set-settings-option settings "theme" "neon") nil)
           (common-harness-error () t))
@@ -1013,7 +1187,19 @@ SECRET_SKILL_TOKEN
     (ok (handler-case
             (progn (set-settings-option settings "steering_mode" "warp") nil)
           (common-harness-error () t))
-        "invalid steering mode rejected")))
+        "invalid steering mode rejected")
+    (ok (handler-case
+            (progn (set-settings-option settings "currency" "JPY") nil)
+          (common-harness-error () t))
+        "invalid currency rejected")
+    (ok (handler-case
+            (progn (set-settings-option settings "dialog_style" "wavy") nil)
+          (common-harness-error () t))
+        "invalid dialog style rejected")
+    (ok (handler-case
+            (progn (set-settings-option settings "compression_threshold" 0) nil)
+          (common-harness-error () t))
+        "invalid compression threshold rejected")))
 
 (defun ui-entry-tests (root)
   (format t "~%-- TUI entries, history, and themes --~%")
@@ -1087,8 +1273,9 @@ SECRET_SKILL_TOKEN
             (ui-height banner-ui) 30)
       (ui-banner banner-ui (builtin-skills))
       (let ((lines (ui-visual-lines banner-ui 100)))
-        (ok (find-if (lambda (line) (search "skills: skill0" line)) lines)
-            "fullscreen banner shows skills line")
+        (ok (find-if (lambda (line) (string= (strip-ansi line) "skill0"))
+                     lines)
+            "fullscreen banner shows single skill name")
         (ok (not (find-if (lambda (line)
                             (search +skill0-body+ line))
                           lines))
@@ -1404,8 +1591,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.3-rc2" :tag "v0.0.3-rc2"
-                    :name "Common Harness v0.0.3-rc2 - NASCENSE-2"
+              (list :version "0.0.4" :tag "v0.0.4"
+                    :name "Common Harness v0.0.4 - NASCENSE-3"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1413,7 +1600,7 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3-rc2 · latest v0.0.3-rc2 · up to date"
+          (ok (search "Common Harness v0.0.4 · latest v0.0.4 · up to date"
                       text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
@@ -1429,7 +1616,7 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.3-rc2 → v0.1.0 · update available — Run /update to install"
+          (ok (search "Common Harness v0.0.4 → v0.1.0 · update available — Run /update to install"
                       text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)
@@ -1536,6 +1723,360 @@ SECRET_SKILL_TOKEN
                    (read-text-file (merge-pathnames "README.md" fake-root))
                    "source update replaced README"))))
 
+(defun currency-pricing-tests (root)
+  (format t "~%-- Currency pricing --~%")
+  (let* ((path (merge-pathnames "currency-pricing-settings.json" root))
+         (raw (jobj
+               "provider" "cny"
+               "providers"
+               (jobj "cny"
+                     (jobj "api" "openai"
+                           "base_url" "http://127.0.0.1:9/v1"
+                           "model" "cny-model"
+                           "api_key_required" :false
+                           "pricing" (jobj "input" 7.25 "output" 14.5
+                                           "currency" "CNY")
+                           "model_pricing"
+                           (jobj "eur-model"
+                                 (jobj "input" 0.92 "output" 1.84
+                                       "currency" "EUR")
+                                 "gbp-model"
+                                 (jobj "input" 0.79 "output" 1.58
+                                       "currency" "GBP")))))))
+    (write-json-file path raw)
+    (let* ((settings (load-settings :settings-path path))
+           (provider (lookup-provider (settings-providers settings) "cny")))
+      (let ((rates (provider-cost-rates provider "cny-model")))
+        (ok (< (abs (- (car rates) 1.0d0)) 1d-9)
+            "CNY input pricing converts to USD")
+        (ok (< (abs (- (cdr rates) 2.0d0)) 1d-9)
+            "CNY output pricing converts to USD"))
+      (let ((eur (provider-cost-rates provider "eur-model"))
+            (gbp (provider-cost-rates provider "gbp-model")))
+        (ok (< (abs (- (car eur) 1.0d0)) 1d-9)
+            "EUR input pricing converts to USD")
+        (ok (< (abs (- (cdr eur) 2.0d0)) 1d-9)
+            "EUR output pricing converts to USD")
+        (ok (< (abs (- (car gbp) 1.0d0)) 1d-9)
+            "GBP input pricing converts to USD")
+        (ok (< (abs (- (cdr gbp) 2.0d0)) 1d-9)
+            "GBP output pricing converts to USD"))
+      (let ((usage (parse-json "{\"prompt_tokens\":1000000,\"completion_tokens\":1000000}")))
+        (ok (< (abs (- (usage-cost provider "cny-model" usage) 3.0d0)) 1d-9)
+            "usage cost for CNY-priced provider computed in USD"))))
+  (let* ((bad-path (merge-pathnames "currency-bad-settings.json" root))
+         (raw (jobj
+               "provider" "bad"
+               "providers"
+               (jobj "bad"
+                     (jobj "api" "openai"
+                           "base_url" "http://127.0.0.1:9/v1"
+                           "model" "bad-model"
+                           "api_key_required" :false
+                           "pricing" (jobj "input" 1 "output" 2
+                                           "currency" "JPY"))))))
+    (write-json-file bad-path raw)
+    (ok (handler-case (progn (load-settings :settings-path bad-path) nil)
+          (settings-error () t))
+        "unsupported pricing currency rejected")))
+
+(defun compression-tests (root)
+  (format t "~%-- Context compression --~%")
+  (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root)))
+         (messages (list (list :role :user :text (make-string 400 :initial-element #\a))
+                         (list :role :assistant :text (make-string 400 :initial-element #\b)
+                               :reasoning nil :tool-calls nil)
+                         (list :role :user :text (make-string 400 :initial-element #\c))
+                         (list :role :assistant :text "recent answer"
+                               :reasoning nil :tool-calls nil)
+                         (list :role :user :text "latest question"))))
+    (setf (settings-context-length settings) 1000
+          (settings-compression settings) "auto"
+          (settings-compression-threshold settings) 10
+          (settings-compression-keep-turns settings) 1)
+    (check-equal 100 (compression-threshold-tokens settings)
+                 "compression threshold token calculation")
+    (ok (compression-due-p settings "system prompt" messages)
+        "compression due above threshold")
+    (setf (settings-compression-threshold settings) 99)
+    (ok (not (compression-due-p settings "system prompt" messages))
+        "compression not due below threshold")
+    (setf (settings-compression settings) "off")
+    (ok (not (compression-due-p settings "system prompt" messages))
+        "compression off disables threshold check")
+    (setf (settings-compression settings) "on")
+    (ok (compression-due-p settings "system prompt" messages)
+        "compression on always compresses")
+    (setf (settings-compression settings) "auto"
+          (settings-compression-threshold settings) 10)
+    (let ((groups (length (group-messages-by-turn messages)))
+          (before (estimate-context-tokens "system prompt" messages)))
+      (multiple-value-bind (new-messages compressed count before-tokens after-tokens)
+          (compress-messages-for-context
+           settings "system prompt" messages
+           :summarize-fn (lambda (transcript)
+                           (format nil "SUMMARY ~D chars" (length transcript)))
+           :force t)
+        (check-equal t compressed "compression runs when due")
+        (check-equal (1- groups) count "older turns compressed count")
+        (check-equal t (plist-value (first new-messages) :summary)
+                     "summary message marked")
+        (ok (search "SUMMARY " (plist-value (first new-messages) :text))
+            "summary content inserted")
+        (check-equal 2 (length (group-messages-by-turn new-messages))
+                     "summary and recent turn grouped separately")
+        (check-equal before before-tokens "tokens before reported")
+        (ok (< after-tokens before) "compression reduces estimated tokens")))
+    (setf (settings-compression settings) "off")
+    (multiple-value-bind (unchanged compressed)
+        (compress-messages-for-context
+         settings "system prompt" messages
+         :summarize-fn (lambda (transcript)
+                         (declare (ignore transcript))
+                         "SUMMARY"))
+      (declare (ignore compressed))
+      (check-equal messages unchanged "compression off keeps messages"))
+    (setf (settings-compression settings) "auto"
+          (settings-compression-keep-turns settings) 10)
+    (multiple-value-bind (unchanged compressed)
+        (compress-messages-for-context
+         settings "system prompt" messages
+         :summarize-fn (lambda (transcript)
+                         (declare (ignore transcript))
+                         "SUMMARY")
+         :force t)
+      (declare (ignore compressed))
+      (check-equal messages unchanged "keeping all turns skips compression"))))
+
+(defun queue-test-text (text)
+  (dolist (character (coerce text 'list))
+    (queue-input-char character)))
+
+(defun ui-feature-tests (root)
+  (format t "~%-- TUI skill summary, completion, styles, and hotkeys --~%")
+  (let* ((settings (load-settings
+                    :settings-path (merge-pathnames "ui-feature-settings.json" root)))
+         (ui (make-ui settings :stream (make-string-output-stream))))
+    ;; Skill summary line
+    (let ((two (append (builtin-skills)
+                       (list (make-skill :name "demo" :description "Demo"
+                                         :body "" :path nil)))))
+      (check-equal "skill0" (ui-skill-summary-line (builtin-skills))
+                   "one skill shows its name")
+      (check-equal "2 skills loaded" (ui-skill-summary-line two)
+                   "multiple skills show loaded count"))
+    ;; Completion arrow highlight
+    (setf (ui-fullscreen-p ui) t
+          (ui-width ui) 90
+          (ui-height ui) 24
+          (ui-input-active-p ui) t
+          (ui-completion-enabled-p ui) t)
+    (let* ((matches (completion-items-for-input "/se"))
+           (first-item (first matches))
+           (second-item (second matches)))
+      (setf (ui-completion-matches ui) matches
+            (ui-completion-cycle ui) matches
+            (ui-completion-cycle-index ui) 1)
+      (let ((lines (ui-completion-display-lines ui 90 5)))
+        (ok (find-if (lambda (line)
+                       (and (search "▸" line)
+                            (search (completion-item-value second-item) line)))
+                     lines)
+            "completion arrow highlights selected subcommand")
+        (ok (not (find-if (lambda (line)
+                            (and (search "▸" line)
+                                 (search (completion-item-value first-item) line)))
+                          lines))
+            "unselected completion has no arrow")))
+    ;; Completion for new settings
+    (let ((items (completion-items-for-input "/settings set currency ")))
+      (ok (find "/settings set currency CNY" items
+                :key #'completion-item-value :test #'string=)
+          "currency completion options"))
+    (let ((items (completion-items-for-input "/settings set dialog_style ")))
+      (ok (find "/settings set dialog_style double" items
+                :key #'completion-item-value :test #'string=)
+          "dialog style completion options"))
+    (setf (ui-input-active-p ui) nil
+          (ui-completion-enabled-p ui) nil
+          (ui-completion-matches ui) nil
+          (ui-completion-cycle ui) nil)
+    ;; Themed dialog box styles and header
+    (dolist (theme *theme-names*)
+      (setf (settings-theme settings) theme)
+      (let ((palette (second (assoc theme *theme-palettes* :test #'string=))))
+        (ok (assoc (getf palette :box-style) *dialog-box-styles* :test #'string=)
+            (format nil "~A defines a valid dialog box style" theme))
+        (check-equal (or (getf palette :header) (getf palette :welcome))
+                     (ui-theme-style ui :header)
+                     (format nil "~A defines header styling" theme))))
+    (setf (settings-theme settings) "dracula")
+    (check-equal "double" (ui-box-style-name ui)
+                 "theme selects double dialog box style")
+    (let ((lines (ui-box-lines ui :user "You" "hello" 40)))
+      (ok (search "╔" (first lines)) "double dialog top corner")
+      (ok (search "║" (second lines)) "double dialog side")
+      (ok (search "╚" (car (last lines))) "double dialog bottom corner"))
+    (setf (settings-dialog-style settings) "ascii")
+    (check-equal "ascii" (ui-box-style-name ui)
+                 "dialog_style setting overrides theme style")
+    (let ((lines (ui-box-lines ui :assistant "AI" "hello" 40)))
+      (ok (search "+" (first lines)) "ascii dialog top border")
+      (ok (search "|" (second lines)) "ascii dialog side"))
+    (setf (settings-dialog-style settings) "theme"
+          (settings-theme settings) "nascence")
+    (let* ((stream (make-string-output-stream))
+           (banner-ui (make-ui settings :stream stream)))
+      (setf (ui-color banner-ui) t)
+      (ui-banner banner-ui (builtin-skills))
+      (let ((output (get-output-stream-string stream)))
+        (ok (search (format nil "~C[~Am~A"
+                            #\Escape (ui-theme-style banner-ui :header)
+                            +release-name+)
+                    output)
+            "Common Harness banner line uses theme header style")))
+    (let* ((stream (make-string-output-stream))
+           (render-ui (make-ui settings :stream stream)))
+      (setf (ui-fullscreen-p render-ui) t
+            (ui-color render-ui) t
+            (ui-width render-ui) 100
+            (ui-height render-ui) 12
+            (ui-input-active-p render-ui) t)
+      (ui-render render-ui)
+      (let ((output (get-output-stream-string stream)))
+        (ok (search (format nil "~C[~Am~A"
+                            #\Escape (ui-theme-style render-ui :header)
+                            +release-name+)
+                    output)
+            "fullscreen Common Harness line uses theme header style")))
+    ;; Horizontal confirm uses Left/Right
+    (setf (ui-fullscreen-p ui) t
+          (ui-raw-mode-p ui) t
+          (ui-width ui) 80
+          (ui-height ui) 24)
+    (clear-pending-input)
+    (queue-test-text (concatenate 'string (string #\Escape) "[C" (string #\Return)))
+    (unwind-protect
+        (check-equal t (ui-run-confirm-modal ui "Allow?")
+                     "horizontal options switch with Left/Right")
+      (clear-pending-input))
+    (clear-pending-input)
+    (queue-input-char #\Return)
+    (unwind-protect
+        (check-equal nil (ui-run-confirm-modal ui "Allow?")
+                     "confirm popup default remains Deny")
+      (clear-pending-input))
+    ;; Vertical option lists use Up/Down and PgUp/PgDn
+    (let ((options (loop for index below 12
+                         collect (format nil "option ~D" index))))
+      (clear-pending-input)
+      (queue-test-text (concatenate 'string (string #\Escape) "[6~" (string #\Return)))
+      (unwind-protect
+          (check-equal 10 (ui-choose-list ui "Pick" "" options)
+                       "PgDn moves ten rows in vertical options")
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-test-text (concatenate 'string (string #\Escape) "[5~" (string #\Return)))
+      (unwind-protect
+          (check-equal 2 (ui-choose-list ui "Pick" "" options)
+                       "PgUp wraps vertical option list")
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-test-text (concatenate 'string (string #\Escape) "[A" (string #\Return)))
+      (unwind-protect
+          (check-equal 11 (ui-choose-list ui "Pick" "" options)
+                       "Up wraps vertical option list")
+        (clear-pending-input)))
+    ;; Settings modal PgUp/PgDn
+    (let ((calls nil))
+      (let ((specs
+              (loop for index below 12
+                    collect (let ((key (format nil "spec-~D" index)))
+                              (list :key key :label key :kind :boolean
+                                    :description "test"
+                                    :getter (lambda () "off")
+                                    :setter (lambda (value)
+                                              (push (cons key value) calls)))))))
+        (clear-pending-input)
+        (queue-test-text
+         (concatenate 'string (string #\Escape) "[6~" (string #\Return)
+                      (string #\Escape)))
+        (unwind-protect
+            (progn
+              (ok (ui-run-settings-modal ui specs)
+                  "settings modal reports change")
+              (check-equal '(("spec-10" . "on")) calls
+                           "PgDn navigates vertical settings list"))
+          (clear-pending-input))))
+    ;; Settings modal edit cancel and display
+    (let ((applied nil))
+      (let ((specs
+              (list (list :key "name" :label "Name" :kind :string
+                          :description "desc"
+                          :getter (lambda () "")
+                          :setter (lambda (value) (push value applied))))))
+        (clear-pending-input)
+        (queue-test-text
+         (concatenate 'string (string #\Return) "x" (string #\Escape)
+                      "z" (string #\Return) "new" (string #\Return)
+                      (string #\Escape)))
+        (unwind-protect
+            (progn
+              (ok (ui-run-settings-modal ui specs)
+                  "settings modal edit commits after cancel")
+              (check-equal '("new") applied
+                           "escape cancels edit without closing popup"))
+          (clear-pending-input))))
+    (let* ((spec (list :key "name" :label "Name" :kind :string
+                       :description "desc"
+                       :getter (lambda () "")
+                       :setter (lambda (value) (declare (ignore value)) nil)))
+           (modal (make-ui-modal :kind :settings :title "Settings"
+                                 :specs (list spec) :selected 0
+                                 :editing-key "name" :edit-text "abc")))
+      (let ((lines (ui-modal-render-lines ui modal 80 24)))
+        (ok (find-if (lambda (line) (search "Editing: abc_" line)) lines)
+            "settings modal renders editing text")))
+    ;; Mouse wheel scrolling
+    (let ((scroll-ui (make-ui settings :stream (make-string-output-stream))))
+      (setf (ui-fullscreen-p scroll-ui) t
+            (ui-raw-mode-p scroll-ui) t
+            (ui-width scroll-ui) 80
+            (ui-height scroll-ui) 10)
+      (dotimes (index 30)
+        (ui-append-entry scroll-ui :notice (format nil "scroll line ~D" index)))
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string (string #\Escape) "[<64;1;1M" (string #\Return)))
+      (unwind-protect
+          (progn
+            (ui-read-line scroll-ui :completion-enabled-p nil)
+            (check-equal 3 (ui-scroll-offset scroll-ui)
+                         "mouse wheel up scrolls conversation"))
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string (string #\Escape) "[<65;1;1M" (string #\Return)))
+      (unwind-protect
+          (progn
+            (ui-read-line scroll-ui :completion-enabled-p nil)
+            (check-equal 0 (ui-scroll-offset scroll-ui)
+                         "mouse wheel down scrolls back to bottom"))
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string (string #\Escape) "[M"
+                    (string (code-char (+ 32 64)))
+                    (string (code-char 33))
+                    (string (code-char 34))
+                    (string #\Return)))
+      (unwind-protect
+          (progn
+            (ui-read-line scroll-ui :completion-enabled-p nil)
+            (check-equal 3 (ui-scroll-offset scroll-ui)
+                         "X10 mouse wheel up scrolls conversation"))
+        (clear-pending-input)))))
+
 (defun main ()
   (let ((root (make-test-directory)))
     (unwind-protect
@@ -1548,14 +2089,17 @@ SECRET_SKILL_TOKEN
            (commands-tests root)
            (provider-catalog-tests)
            (provider-pricing-tests root)
+           (currency-pricing-tests root)
            (agent-tests)
            (thinking-body-tests root)
            (auth-tests root)
            (session-tests root)
            (skill-management-tests root)
            (context-trim-tests root)
+           (compression-tests root)
            (custom-settings-tests root)
            (ui-entry-tests root)
+           (ui-feature-tests root)
            (capability-tests root)
            (update-tests root)
            (let* ((settings-path (merge-pathnames "settings.json" root))

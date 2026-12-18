@@ -203,7 +203,9 @@ TRANSPORT is auto (default), posix, powershell, or cmd."
            (cmd-command-arguments command)
            (error 'tool-error
                   :message "cmd.exe transport is only available on Windows.")))
-      ((and (windows-p) (powershell-program))
+      ((and (windows-p)
+            (powershell-program)
+            (powershell-syntax-command-p command))
        (powershell-command-arguments command (powershell-program)))
       ((windows-p)
        (cmd-command-arguments command))
@@ -225,3 +227,13 @@ TRANSPORT is auto (default), posix, powershell, or cmd."
 (defun direct-shell-command-arguments (command &key transport)
   "Return argv for a user-entered ! command using the selected transport."
   (shell-command-arguments command :transport transport))
+
+(defun move-file-overwriting-target (source target)
+  "Rename SOURCE over TARGET. Works around SBCL's Windows rename bug where an
+extensionless destination pathname inherits SOURCE's type suffix."
+  (let ((destination
+          (if (and (windows-p)
+                   (null (pathname-type target)))
+              (make-pathname :type "" :defaults target)
+              target)))
+    (uiop:rename-file-overwriting-target source destination)))
