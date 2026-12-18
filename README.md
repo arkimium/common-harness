@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.4-patch1 - NASCENSE-3** is a coding-agent harness written in
+**Common Harness v0.0.4-patch2 - NASCENSE-3** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -35,7 +35,16 @@ SBCL, ASDF/UIOP, and optional system tools.
   sessions, themes with dialog box styles, and slash commands.
 - **Self-update**: `/update` downloads the matching GitHub release archive
   (or refreshes a source checkout) and `/restart` re-execs with the same
-  conversation.
+  conversation; `/update force` reinstalls the latest release even at the
+  same version.
+
+### What's new in v0.0.4-patch2 (NASCENSE-3)
+
+- Bottom-right context/cost usage stays hidden until login completes, then
+  starts at zero (including keyless providers after `/login`).
+- Windows `/update` resolves the temp directory at runtime instead of the
+  build-time path, clears stale extraction output, replaces the running
+  executable safely, and supports `/update force`.
 
 ### What's new in v0.0.4-patch1 (NASCENSE-3)
 
@@ -87,7 +96,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.4-patch1 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.4-patch2 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -97,7 +106,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.4-patch1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.4-patch2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -142,7 +151,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.4-patch1 - NASCENSE-3
+./dist/cm --version           # Common Harness v0.0.4-patch2 - NASCENSE-3
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -441,7 +450,7 @@ available or an internal watchdog.
 Common commands: `/help`, `/login`, `/logout`, `/provider`, `/model`,
 `/thinking`, `/capabilities`, `/context`, `/permissions`, `/switch`,
 `/agents`, `/settings`, `/identity`, `/skills`, `/skill`, `/sessions`,
-`/session`, `/new`, `/compress`, `/clean`, `/clear`, `/update [check]`,
+`/session`, `/new`, `/compress`, `/clean`, `/clear`, `/update [check|force]`,
 `/restart`, `/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell
 command, `@TEXT` sends text literally, `//text` sends a literal leading slash.
 Slash and option completion is live: Enter/Tab applies completions, the
@@ -576,8 +585,9 @@ completion, mouse/settings hotkeys, and mocked update flows.
 - Command timeouts use external `timeout`/`gtimeout` when present or an SBCL
   watchdog thread; without either, commands run unbounded.
 - `/update` requires network access to GitHub, `curl`, and `tar` (or `unzip`/
-  PowerShell for zip archives). Startup performs a background update check;
-  disable with `COMMON_HARNESS_NO_UPDATE_CHECK=1`.
+  PowerShell for zip archives); `/update force` reinstalls the latest release.
+  Startup performs a background update check; disable with
+  `COMMON_HARNESS_NO_UPDATE_CHECK=1`.
 
 ## Copyright and license
 

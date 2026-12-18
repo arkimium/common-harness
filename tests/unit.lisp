@@ -1599,8 +1599,10 @@ SECRET_SKILL_TOKEN
   (check-equal 1 (compare-versions "1.0.0" "0.9.9") "version compare newer")
   (check-equal 1 (compare-versions "0.0.2-patch1" "0.0.2")
                "patch release compares newer than base")
-  (check-equal 1 (compare-versions "0.0.4-patch1" "0.0.4")
+  (check-equal 1 (compare-versions "0.0.4-patch2" "0.0.4")
                "current patch release compares newer than base")
+  (check-equal 1 (compare-versions "0.0.4-patch2" "0.0.4-patch1")
+               "current patch release compares newer than previous patch")
   (check-equal 1 (compare-versions "0.0.2-patch2" "0.0.2-patch1")
                "later patch compares newer")
   (check-equal 1 (compare-versions "0.0.3" "0.0.2-patch9")
@@ -1625,8 +1627,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.4-patch1" :tag "v0.0.4-patch1"
-                    :name "Common Harness v0.0.4-patch1 - NASCENSE-3"
+              (list :version "0.0.4-patch2" :tag "v0.0.4-patch2"
+                    :name "Common Harness v0.0.4-patch2 - NASCENSE-3"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1634,7 +1636,7 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.4-patch1 · latest v0.0.4-patch1 · up to date"
+          (ok (search "Common Harness v0.0.4-patch2 · latest v0.0.4-patch2 · up to date"
                       text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
@@ -1650,7 +1652,7 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.4-patch1 → v0.1.0 · update available — Run /update to install"
+          (ok (search "Common Harness v0.0.4-patch2 → v0.1.0 · update available — Run /update to install"
                       text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)
