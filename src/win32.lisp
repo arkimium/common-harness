@@ -124,6 +124,37 @@
     (written (* sb-alien:unsigned-int))
     (reserved sb-alien:system-area-pointer))
 
+  (sb-alien:define-alien-routine ("SetConsoleTitleW" win32-set-console-title-w)
+      sb-alien:int
+    (title (* sb-alien:unsigned-short)))
+
+  (defun windows-set-console-title (title)
+    "Set the attached console window title. Returns true on success."
+    (let ((text (or title ""))
+          (position 0)
+          (length (min (length (or title "")) 480)))
+      (sb-alien:with-alien ((buffer (sb-alien:array sb-alien:unsigned-short 512)))
+        (let ((count 0))
+          (loop while (and (< position length) (< count 500))
+                for character = (char text position)
+                for code = (char-code character)
+                do (cond
+                     ((<= code #xFFFF)
+                      (setf (sb-alien:deref buffer count) code)
+                      (incf count)
+                      (incf position))
+                     (t
+                      (let ((offset (- code #x10000)))
+                        (setf (sb-alien:deref buffer count)
+                              (+ #xD800 (ash offset -10))
+                              (sb-alien:deref buffer (1+ count))
+                              (+ #xDC00 (logand offset #x3FF)))
+                        (incf count 2)
+                        (incf position)))))
+          (setf (sb-alien:deref buffer count) 0)
+          (plusp (win32-set-console-title-w
+                  (sb-alien:cast buffer (* sb-alien:unsigned-short))))))))
+
   (sb-alien:define-alien-routine ("GetConsoleOutputCP" win32-get-console-output-cp)
       sb-alien:unsigned-int)
 

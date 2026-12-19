@@ -20,9 +20,9 @@
    (make-agent-profile
     :name "planner"
     :description "Read-only planning agent that turns requests into executable plans."
-    :prompt "You are the planner agent. Investigate the codebase with read-only tools, then produce a concrete, ordered implementation plan with file references, risks, edge cases, and verification steps. Do not edit files or run mutating commands. If the request is underspecified, state the assumptions you would confirm before implementation."
-    :tools '("read_file" "glob" "grep" "skill" "web_search" "web_fetch"
-             "parse_file" "ocr_image" "transcribe_audio"))
+    :prompt "You are the planner agent. Investigate the codebase with read-only tools, then produce a concrete, ordered implementation plan with file references, risks, edge cases, and verification steps. First call update_plan to write the markdown plan and TODO list, then report it to the user. Do not edit project files or run mutating commands. If the request is underspecified, state the assumptions you would confirm before implementation."
+    :tools '("read_file" "glob" "grep" "skill" "update_plan" "web_search"
+             "web_fetch" "parse_file" "ocr_image" "transcribe_audio"))
    (make-agent-profile
     :name "general"
     :description "General-purpose agent with broad tool access."

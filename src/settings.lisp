@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.4-patch5")
-(defparameter +release-name+ "Common Harness v0.0.4-patch5 - NASCENSE-3")
-(defparameter *user-agent* "common-harness/0.0.4-patch5")
+(defparameter +version+ "0.0.5")
+(defparameter +release-name+ "Common Harness v0.0.5 - TALOS")
+(defparameter *user-agent* "common-harness/0.0.5")
 
 ;;;; Provider catalog
 
@@ -1097,7 +1097,7 @@
                      :message "skills_dirs must be an array of strings."))))
          (all (append cli-dirs base (list (uiop:native-namestring managed-skills-dir))))
          (resolved (mapcar #'expand-directory all)))
-    (remove-duplicates resolved :test #'equal :key #'namestring)))
+    (remove-duplicates resolved :test #'equal :key #'canonical-path-key)))
 
 (defun load-settings (&key settings-path provider model agent thinking
                           context-length permissions skills-dirs no-color)

@@ -30,7 +30,8 @@ Current date: ~4,'0D-~2,'0D-~2,'0D ~2,'0D:~2,'0D:~2,'0D~%~
 Thinking effort: ~A — ~A~%~
 Permission mode: ~A.~%~
 ~A~%~%~
-Use the provided tools to inspect and modify the project. Read files before editing them. Prefer edit_file for small changes and write_file for new files. Use bash for builds and tests. Verify your work instead of claiming success without evidence. Tool output may be truncated, so request narrower ranges when needed. Never print secrets from environment variables or files.~%~%~
+Use the provided tools to inspect and modify the project. Read files before editing them. Prefer edit_file for small changes and write_file for new files. Use bash for builds and tests. Verify your work instead of claiming success without evidence. Tool output may be truncated, so request narrower ranges when needed. Never print secrets from environment variables or files.~%~
+When starting a task that has a plan, call update_plan first to write the plan in markdown (PLAN.md) and populate the right-hand TODO sidebar. Keep the TODO statuses current as work proceeds, marking finished items completed so the harness renders them as ~~item~~.~%~%~
 Agent role (~A): ~A~%~%~
 Skills are reusable instruction packs. When a task matches a skill, call the skill tool first and follow its instructions.~%~%~
 ~A~%~
@@ -90,6 +91,8 @@ Speed mode guidance: ~A"
                      (format nil "~S~@[ in ~A~]" pattern path))))
              ((string= tool-name "skill")
               (funcall field "name"))
+             ((string= tool-name "update_plan")
+              "plan and TODOs")
              (t
               (and arguments (encode-json arguments))))))
     (truncate-string (or summary tool-name) 120)))
@@ -358,7 +361,14 @@ allowed without prompting; sensitive commands follow the permission mode."
                            tool-name (agent-profile-name agent))))
       ((string= tool-name "bash")
        (let* ((command (shell-command-from-arguments arguments-json))
+              (trimmed-command
+                (string-left-trim '(#\Space #\Tab) (or command "")))
               (safe-p (and command (shell-command-safe-p command))))
+         (when (and (plusp (length trimmed-command))
+                    (char= (char trimmed-command 0) #\!))
+           (return-from tool-permission-check
+             (values nil (format nil "Syntax error: shell commands must not start with '!': ~A"
+                                 command))))
          (cond
            (safe-p (values t nil))
            ((string= mode "readonly")
@@ -384,7 +394,7 @@ allowed without prompting; sensitive commands follow the permission mode."
 (defun run-agent-turn (settings provider system messages skills ui
                        &key confirm-fn on-usage)
   (let ((tools (active-tools settings))
-        (context (make-tool-context :settings settings :skills skills))
+        (context (make-tool-context :settings settings :skills skills :ui ui))
         (steps 0)
         (last-text nil))
     (ui-begin-assistant-turn ui)
@@ -437,7 +447,7 @@ allowed without prompting; sensitive commands follow the permission mode."
                         (tool (find-active-tool name tools))
                         (summary (summarize-tool-call name arguments-json))
                         (start (get-internal-real-time)))
-                   (ui-tool-call ui name summary)
+                   (ui-tool-call ui name summary :arguments arguments-json)
                    (multiple-value-bind (result success warning)
                        (multiple-value-bind (allowed denial)
                            (tool-permission-check settings name summary confirm-fn

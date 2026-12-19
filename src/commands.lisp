@@ -851,6 +851,23 @@ command name (including leading space)."
     ("start" . "PowerShell alias for Start-Process")
     ("kill" . "PowerShell alias for Stop-Process")))
 
+(defparameter *powershell-alias-commands*
+  '("%" "?" "ac" "asnp" "CFS" "clc" "clhy" "cli" "clp" "cls" "clv"
+    "cnsn" "compare" "copy" "cp" "cpi" "cpp" "curl" "cvpa" "dbp" "del"
+    "diff" "dir" "dnsn" "ebp" "epal" "epcsv" "epsn" "erase" "etsn"
+    "exsn" "fc" "fhx" "fl" "foreach" "ft" "fw" "gal" "gbp" "gc" "gci"
+    "gcm" "gcs" "gdr" "ghy" "gi" "gjb" "gl" "gm" "gmo" "gp" "gps"
+    "gpv" "group" "gsn" "gsnp" "gsv" "gu" "gv" "gwmi" "h" "history"
+    "icm" "iex" "ihy" "ii" "ipal" "ipcsv" "ipmo" "ipsn" "irm" "ise"
+    "iwmi" "iwr" "kill" "lp" "ls" "man" "md" "measure" "mi" "mkdir"
+    "mount" "move" "mp" "mv" "nal" "ndr" "ni" "nmo" "npssc" "nsn" "nv"
+    "ogv" "oh" "popd" "ps" "pushd" "pwd" "r" "rbp" "rcjb" "rcsn" "rd"
+    "rdr" "ren" "ri" "rjb" "rm" "rmdir" "rmo" "rni" "rnp" "rp" "rsn"
+    "rsnp" "rujb" "rv" "rvpa" "rwmi" "sajb" "sal" "saps" "sasv" "sbp"
+    "sc" "select" "set" "shcm" "si" "sl" "sleep" "sls" "sort" "sp"
+    "spjb" "spps" "spsv" "start" "sujb" "sv" "swmi" "tee" "trcm" "type"
+    "wget" "where" "wjb" "write"))
+
 (defun completion-shell-family ()
   (let ((transport (string-downcase
                     (trim-string (or *completion-transport* "auto")))))
@@ -863,7 +880,11 @@ command name (including leading space)."
 
 (defun shell-command-catalog ()
   (case (completion-shell-family)
-    (:powershell *powershell-commands*)
+    (:powershell
+     (append *powershell-commands*
+             (mapcar (lambda (name)
+                       (cons name "PowerShell alias or shortcut"))
+                     *powershell-alias-commands*)))
     (:cmd *cmd-shell-commands*)
     (otherwise *posix-shell-commands*)))
 

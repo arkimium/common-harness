@@ -1,10 +1,12 @@
+> **Notice:** First Official Release "V0.4 Timeless Nascence" will be released at April 2027. As the experimental project, it will have an official name in the future.
+
 # Common Harness
 
-**Common Harness v0.0.4-patch5 - NASCENSE-3** is a coding-agent harness written in
+**Common Harness v0.0.5 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
-multimodal tools, multiple provider adapters, agents, skills, sessions,
-permissions, context control, and self-update.
+multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
+sessions, permissions, context control, and self-update.
 
 No Quicklisp dependency: the JSON parser/encoder, SSE handling, HTTP transport
 (`curl`), tool loop, and TUI are implemented in this repository using only
@@ -13,9 +15,14 @@ SBCL, ASDF/UIOP, and optional system tools.
 ## Highlights
 
 - **Fullscreen TUI** with live slash/option/shell completion, arrow-highlighted
-  Tab completion, transcript dialog boxes, popups, themes, mouse-wheel
-  scrolling, terminal resize adaptation, ESC interrupt, F5 retry, and Windows
-  console raw-input completion.
+  Tab completion, closed transcript dialog boxes, right-hand TODO plan sidebar,
+  popups, themes, mouse-wheel scrolling, terminal resize adaptation, ESC
+  interrupt, F5 retry, and Windows console raw-input completion.
+- **Terminal title**: shows `>_ Common Harness` while idle,
+  `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
+  turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
+- **Plans and TODOs**: `update_plan` writes `PLAN.md` and updates a right-hand
+  TODO column; finished items render as `~item~`.
 - **Providers**: OpenAI-compatible, Anthropic Message, GitHub Copilot, Gemini,
   OpenRouter, local Ollama/LM Studio, and custom endpoints.
 - **Login flow**: Tab after `/login` selects a provider subcommand;
@@ -23,20 +30,47 @@ SBCL, ASDF/UIOP, and optional system tools.
   it, fetches the LLM index, and opens dialogs for the model, thinking level
   (`low`/`high`/`max`), and compute speed (`standard`/`fast`/`ultrafast`).
   Invalid keys show a retry popup; cancelling returns to the main interface.
-- **Tools**: file read/write/edit, glob/grep, shell, skills, plus model-gated
-  `web_search`, `web_fetch`, `parse_file`, `ocr_image`, `transcribe_audio`,
-  and `text_to_speech`.
+- **Tools**: file read/write/edit, glob/grep, shell, skills, plans/TODOs, plus
+  model-gated `web_search`, `web_fetch`, `parse_file`, `ocr_image`,
+  `transcribe_audio`, and `text_to_speech`. On Windows, `auto` shell transport
+  runs commands directly through PowerShell so native aliases behave as they do
+  in a PowerShell terminal; a shell tool command beginning with `!` reports a
+  syntax error.
 - **Context and cost**: session cost and context usage start at zero after
   login; cost display and pricing accept USD, CNY, EUR, and GBP. Older
   conversation turns are automatically compressed into a model summary at 70%
   of the context limit by default (customizable, or via `/compress`).
 - **Customization**: settings JSON, six built-in agents plus custom agents,
-  skills (`SKILL.md`), permission modes, context budget/auto-compaction,
+  unlimited skills (`SKILL.md`, including a `/skills` management popup for
+  loading and deleting), permission modes, context budget/auto-compaction,
   sessions, themes with dialog box styles, and slash commands.
 - **Self-update**: `/update` downloads the matching GitHub release archive
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5 (TALOS)
+
+- Official v0.0.5 release, codename **TALOS**.
+- Fixed duplicate skill warnings when the same skill path is discovered twice;
+  duplicate directory/file paths are ignored silently. Skills are scanned
+  recursively with no cap on how many can load. Added a `/skills` popup to
+  reload/load skills from a path and delete managed skills.
+- Terminal title shows `>_ Common Harness`, animates
+  `>_Common Harness | Initiate Agent Session...` during dialogue, and shows
+  `>_Common Harness | Mission Accomplished.` when the dialogue finishes.
+- Added the `update_plan` tool: writes markdown to `PLAN.md`, updates a
+  right-column TODO sidebar in the fullscreen TUI, and renders completed items
+  wrapped in tildes (`~item~`). Planner agent can create plans.
+- Compact tool activity displays `Running Command: ...` while running and
+  `OK, <time>`/`FAILED, <time>` when finished; `Ctrl+E` toggles detailed tool
+  output live during a turn, including running commands.
+- Windows `auto` transport now sends commands directly to PowerShell so
+  PowerShell aliases work (`mkdir`, `gci`, `sls`, etc.), with an expanded
+  alias completion catalog. Shell tool commands starting with `!` report a
+  syntax error (for example `!mkdir workspace`).
+- Polished transcript dialog boxes with closed right borders, consistent
+  padding, and themed headers.
 
 ### What's new in v0.0.4-patch5 (NASCENSE-3)
 
@@ -123,7 +157,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.4-patch5 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -133,7 +167,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.4-patch5 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -178,7 +212,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.4-patch5 - NASCENSE-3
+./dist/cm --version           # Common Harness v0.0.5 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -339,10 +373,11 @@ Modern palettes emit 24-bit ANSI truecolor sequences.
 
 Themes also style every dialog box (user messages, assistant replies,
 reasoning, tools, modals, and the `You` input box at the bottom) and the
-`Common Harness` header line. Built-in dialog box styles are `rounded`,
-`square`, `double`, `heavy`, `dashed`, and `ascii`; each theme selects a
-default style and `/settings set dialog_style NAME` (or `theme` to follow the
-active theme) overrides it.
+`Common Harness` header line. Dialog boxes have closed right borders,
+consistent wrapping/padding, and themed headers. Built-in dialog box styles
+are `rounded`, `square`, `double`, `heavy`, `dashed`, and `ascii`; each theme
+selects a default style and `/settings set dialog_style NAME` (or `theme` to
+follow the active theme) overrides it.
 
 ### Model capabilities
 
@@ -442,7 +477,7 @@ support `api` (`openai`/`anthropic`), `base_url`, `model`, `label`,
 | Agent | Purpose | Tool access |
 | --- | --- | --- |
 | `expert` (default) | End-to-end coding work | all tools |
-| `planner` | Produce ordered, executable plans | read-only |
+| `planner` | Produce ordered, executable plans | read-only + `update_plan` |
 | `general` | General-purpose work | all tools |
 | `explorer` | Locate and summarize code with file:line refs | read-only |
 | `toolmaker` | Build, repair, and verify tools/scripts | all tools |
@@ -459,10 +494,15 @@ Subagent delegation is not implemented.
   `allow` (no confirmation), `readonly` (no write/edit tools; sensitive shell
   commands denied). Basic read-only shell commands auto-run in `ask`/`readonly`.
 - Skills live in `<settings-dir>/skills/<name>/SKILL.md` (plus built-in
-  `skill0`). Manage with `/skills`, `/skills reload`, `/skills add PATH`,
-  `/skills remove NAME`, `/skill NAME`. The banner displays the skill name
-  when one skill is loaded, or `N skills loaded` when two or more are loaded.
-  Frontmatter supports a small top-level YAML subset.
+  `skill0`), with nested directories scanned recursively and no limit on the
+  number of skills loaded. The same directory/file path discovered twice is
+  ignored silently. In fullscreen mode `/skills` opens a management popup
+  (`↑/↓` navigate, `Enter` load/reload, `l` load from path, `d` delete managed
+  skill, `r` reload all, `Esc` close); non-fullscreen and direct commands are
+  `/skills`, `/skills reload`, `/skills add|load PATH`, `/skills remove NAME`,
+  and `/skill NAME`. The banner displays the skill name when one skill is
+  loaded, or `N skills loaded` when two or more are loaded. Frontmatter
+  supports a small top-level YAML subset.
 - Sessions are private JSON transcripts under `<settings-dir>/sessions/`.
   Manage with `/sessions`, `/session new|save|load|delete|rename|share`, `/new`,
   `/clean`, `/clear`. Session sharing requires `session_sharing` enabled.
@@ -470,22 +510,28 @@ Subagent delegation is not implemented.
 ### Tools and commands
 
 Tools: `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `skill`,
-and the capability-gated tools above. Tool output is capped; harness warnings
+`update_plan`, and the capability-gated tools above. `update_plan` writes a
+markdown plan (default `PLAN.md`) and drives the right-hand TODO sidebar;
+completed items render as `~item~`. Tool output is capped; harness warnings
 stay out of model context. Command timeout uses `timeout`/`gtimeout` when
-available or an internal watchdog.
+available or an internal watchdog. On Windows, `auto` transport runs commands
+through PowerShell so aliases work natively; shell tool commands beginning
+with `!` report a syntax error instead of running.
 
 Common commands: `/help`, `/login`, `/logout`, `/provider`, `/model`,
 `/thinking`, `/capabilities`, `/context`, `/permissions`, `/switch`,
-`/agents`, `/settings`, `/identity`, `/skills`, `/skill`, `/sessions`,
+`/agents`, `/settings`, `/identity`, `/skills [manage]`, `/skill`, `/sessions`,
 `/session`, `/new`, `/compress`, `/clean`, `/clear`, `/update [check|force]`,
 `/restart`, `/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell
 command, `@TEXT` sends text literally, `//text` sends a literal leading slash.
 Slash and option completion is live: Enter/Tab applies completions, the
 highlighted item is marked with `▸`, and Tab cycles matches. Option and
-confirmation popups (model/thinking/speed/settings/update) navigate with
+confirmation popups (model/thinking/speed/settings/update/skills) navigate with
 Up/Down or PgUp/PgDn. Slash commands run locally and are not gated by the
-model tool permission mode. The conversation scrolls with the mouse wheel,
-PgUp/PgDn, or Ctrl+Up/Down. Run
+model tool permission mode. `Ctrl+E` toggles detailed thinking and tool output
+live, including while a command is running; compact command output shows
+`Running Command: ...`, then `OK, <time>` or `FAILED, <time>`. The conversation
+scrolls with the mouse wheel, PgUp/PgDn, or Ctrl+Up/Down. Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,
 `--skills-dir`, `--prompt`, `--no-color`, `--resume-file`, `--version`).

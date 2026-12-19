@@ -50,6 +50,8 @@ def tool_result_response_text(result: str) -> str:
         return "Tool finished. SEARCH_TOOL_OK ✓"
     if "HTML BODY TOKEN" in result:
         return "Tool finished. PARSE_TOOL_OK ✓"
+    if "Plan written" in result:
+        return "Tool finished. PLAN_OK ✓"
     return "Tool finished. FILE_OK ✓"
 
 
@@ -272,6 +274,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _mock_tool(self, text: str) -> tuple[str, dict[str, Any]]:
         lower = text.lower()
+        if "plan task" in lower:
+            return "update_plan", {
+                "plan": "# Mock Plan\n\n1. Ship the feature.",
+                "todos": [
+                    {"content": "finished example", "status": "completed"},
+                    {"content": "next example", "status": "pending"},
+                ],
+            }
         if "safe shell" in lower:
             return "bash", {"command": "echo SAFE_SHELL_OK"}
         if "sensitive shell" in lower:

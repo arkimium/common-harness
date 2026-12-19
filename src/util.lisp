@@ -241,6 +241,18 @@
 (defun expand-directory (path)
   (uiop:ensure-directory-pathname (expand-path path)))
 
+(defun canonical-path-key (path)
+  "Return a stable comparison key for PATH, resolving symlinks and case on
+Windows when the path exists."
+  (let* ((expanded (expand-path path))
+         (resolved (handler-case (truename expanded)
+                     (error () expanded)))
+         (text (uiop:native-namestring resolved)))
+    (if (windows-p)
+        (string-downcase
+         (map 'string (lambda (c) (if (char= c #\\) #\/ c)) text))
+        text)))
+
 (defun runtime-user-home-directory ()
   "Resolve the user's home directory (~) at runtime."
   (flet ((configured-directory (value)
@@ -261,14 +273,14 @@ the builder's temp path into a saved executable; never reuse that cached path."
              (when (and trimmed (not (string-empty-p trimmed)))
                (expand-directory trimmed)))))
     (or (configured-directory (uiop:getenv "COMMON_HARNESS_TEMP_DIR"))
-        #+windows
+        #+win32
         (let ((home (runtime-user-home-directory)))
           (when home
             (expand-directory
              (merge-pathnames "AppData/Local/Temp/" home))))
-        #-windows
+        #-win32
         (configured-directory (getenv-any '("TMPDIR" "TEMP" "TMP")))
-        #-windows
+        #-win32
         (configured-directory "/tmp")
         (let ((home (runtime-user-home-directory)))
           (when home

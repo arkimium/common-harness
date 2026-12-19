@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.4-patch5 - NASCENSE-3"
+RELEASE_NAME = "Common Harness v0.0.5 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -760,6 +760,8 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
               "banner help hint uses updated text")
         check("Esc interrupts" not in status and "F5 retries" not in status,
               "banner omits Esc/F5 hints")
+        check(b"\x1b]2;>_ Common Harness\x07" in output,
+              "sets idle terminal title")
 
         send(b"write the file\n")
         completed = read_until(
@@ -768,6 +770,10 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         )
         check(completed, "fullscreen turn completes and updates cost", decoded()[-800:])
         check((work / TOOL_FILE).exists(), "fullscreen turn executed the tool")
+        check(b"\x1b]2;>_Common Harness | Initiate Agent Session..." in output,
+              "running turn updates terminal title")
+        check(b"\x1b]2;>_Common Harness | Mission Accomplished." in output,
+              "finished turn sets Mission Accomplished title")
 
         send(b"/se")
         completion_shown = read_until(
@@ -1783,8 +1789,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
     }
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5",
-        "name": "Common Harness v0.0.5 - NASCENSE-3",
+        "tag_name": "v0.0.6",
+        "name": "Common Harness v0.0.6 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -1805,7 +1811,7 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               "update offer advertises Up/Down selection")
         session.send(b"\x1b[A\r")
         downloading = session.read_until(
-            lambda data: b"Downloading Common Harness v0.0.5" in data,
+            lambda data: b"Downloading Common Harness v0.0.6" in data,
             timeout=10.0,
         )
         check(downloading, "agreed download starts automatically",
@@ -1816,14 +1822,14 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
         )
         check(progress, "download progress appears in fixed top line",
               session.text()[-1200:])
-        done_text = "Update v0.0.5 downloaded — run /update to apply"
+        done_text = "Update v0.0.6 downloaded — run /update to apply"
         done = session.read_until(
             lambda data: done_text.encode() in data, timeout=20.0
         )
         check(done, "download completion prompts /update",
               session.text()[-1200:])
         noticed = session.read_until(
-            lambda data: b"Update v0.0.5 downloaded. Run /update to apply." in data,
+            lambda data: b"Update v0.0.6 downloaded. Run /update to apply." in data,
             timeout=5.0,
         )
         check(noticed, "download completion notice shown", session.text()[-1200:])
@@ -1836,8 +1842,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.4-patch5",
-        "name": "Common Harness v0.0.4-patch5 - NASCENSE-3",
+        "tag_name": "v0.0.5",
+        "name": "Common Harness v0.0.5 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -2005,6 +2011,32 @@ def compression_test(server: MockServer, root: Path) -> None:
                       for r in normal_requests[-2:]] )[:1000])
 
 
+def plan_tool_test(server: MockServer, root: Path) -> None:
+    print("\n-- Plan markdown and TODO tool --")
+    settings_path = root / "plan-settings.json"
+    document = settings_document(server.port, root / "skills")
+    document["credentials_path"] = str(root / "plan-credentials.json")
+    document["sessions_dir"] = str(root / "plan-sessions")
+    write_settings(settings_path, document)
+    work = root / "plan-work"
+    work.mkdir()
+    server.clear()
+    result = run_harness(
+        settings_path, "openai", prompt="plan task", cwd=work
+    )
+    check(result.returncode == 0, "plan run exits zero", result.stderr)
+    check("PLAN_OK" in result.stdout, "update_plan tool completed",
+          result.stdout[-1200:])
+    plan_file = work / "PLAN.md"
+    check(plan_file.exists(), "plan written to PLAN.md")
+    if plan_file.exists():
+        content = plan_file.read_text(encoding="utf-8")
+        check("# Mock Plan" in content, "plan markdown written", content)
+        check("- [x] ~finished example~" in content,
+              "completed TODO wrapped with tildes", content)
+        check("- [ ] next example" in content, "pending TODO written", content)
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="common-harness-integration-") as temporary:
         root = Path(temporary)
@@ -2038,6 +2070,7 @@ def main() -> int:
             restart_pty_test(server, root)
             auto_update_pty_test(server, root)
             fullscreen_tui_test(server, root)
+            plan_tool_test(server, root)
             capability_tools_test(server, root)
             auth_test(server, root)
             permissions_test(server, root)

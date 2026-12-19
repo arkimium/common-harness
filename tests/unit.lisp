@@ -236,7 +236,29 @@ SECRET_SKILL_TOKEN
                    warnings)
           "reports duplicate skill")
       (ok (search "good-skill: A good skill." (skill-index-text skills))
-          "skill index rendered"))))
+          "skill index rendered"))
+    (multiple-value-bind (same-skills same-warnings)
+        (load-skills (list skills-directory skills-directory))
+      (check-equal 3 (length same-skills)
+                   "same directory listed twice loads each skill once")
+      (ok (null same-warnings)
+          "same path listed twice produces no duplicate warning"))
+    (let ((many-directory (merge-pathnames "many-skills/" root)))
+      (dotimes (index 40)
+        (let* ((directory
+                 (merge-pathnames (format nil "many-~2,'0D/" index)
+                                  many-directory)))
+          (write-text-file
+           (merge-pathnames "SKILL.md" directory)
+           (format nil "# Many ~D~%~%Description ~D.~%" index index))))
+      (multiple-value-bind (many-skills many-warnings)
+          (load-skills (list many-directory))
+        (check-equal 41 (length many-skills)
+                     "loads all forty skills with no cap")
+        (ok (null many-warnings) "many skills load without warnings")
+        (ok (find-skill many-skills "many-39") "last skill in large set loaded")
+        (ok (search "many-39:" (skill-index-text many-skills))
+            "large skill index includes every skill")))))
 
 (defun run-tool (name arguments context)
   (let ((tool (find-tool name)))
@@ -351,15 +373,77 @@ SECRET_SKILL_TOKEN
     (multiple-value-bind (message success warning)
         (run-tool "bash"
                   (jobj "command"
-                        (if (windows-p)
-                            "for /L %i in (1,1,2000) do @echo x"
+                       (if (windows-p)
+                            "1..2000 | ForEach-Object { 'x' }"
                             "i=0; while [ $i -lt 2000 ]; do printf x; i=$((i+1)); done"))
                   context)
       (ok success "large output command succeeds")
       (ok (not (search "truncated" message))
           "harness truncation warning stays out of model context")
       (ok warning "harness truncation warning available to UI")
-      (ok (< (length message) 1400) "truncation respects configured limit"))))
+      (ok (< (length message) 1400) "truncation respects configured limit"))
+    (let* ((plan-ui (make-ui settings :stream (make-string-output-stream)))
+           (plan-context (make-tool-context :settings settings
+                                            :skills skills
+                                            :ui plan-ui))
+           (plan-path (merge-pathnames "unit-plan.md" root)))
+      (multiple-value-bind (message success)
+          (run-tool "update_plan"
+                    (jobj "plan" "# Unit Plan\n\nDo the work."
+                          "path" (uiop:native-namestring plan-path)
+                          "todos"
+                          (jarr (jobj "content" "done example"
+                                      "status" "completed")
+                                (jobj "content" "active example"
+                                      "status" "in_progress")
+                                (jobj "content" "pending example"
+                                      "status" "pending")))
+                    plan-context)
+        (ok success "update_plan succeeds")
+        (ok (search "1 completed" message) "plan summary counts completed")
+        (check-equal 3 (length (ui-plan-todos plan-ui))
+                     "update_plan populates UI TODO list")
+        (let ((content (uiop:read-file-string plan-path)))
+          (ok (search "# Unit Plan" content) "plan markdown preserved")
+          (ok (search "- [x] ~done example~" content)
+              "completed plan item wrapped with tildes")
+          (ok (search "- [~] active example" content)
+              "in-progress plan item marked")
+          (ok (search "- [ ] pending example" content)
+              "pending plan item marked")))
+      (multiple-value-bind (parsed-message parsed-success)
+          (run-tool "update_plan"
+                    (jobj "plan" (concat "- [ ] parsed pending"
+                                         (string #\Newline)
+                                         "- [x] ~parsed done~")
+                          "path" (uiop:native-namestring
+                                  (merge-pathnames "parsed-plan.md" root)))
+                    plan-context)
+        (declare (ignore parsed-message))
+        (ok parsed-success "update_plan accepts markdown checklist")
+        (check-equal 2 (length (ui-plan-todos plan-ui))
+                     "markdown checklist populates TODOs")))
+    #+win32
+    (when (powershell-program)
+      (let* ((ps-directory (merge-pathnames "ps-alias-dir/" root))
+             (ps-name (string-right-trim
+                       (list #\\ #\/)
+                       (uiop:native-namestring ps-directory))))
+        (ignore-errors
+          (uiop:delete-directory-tree ps-directory
+                                      :validate t :if-does-not-exist :ignore))
+        (multiple-value-bind (message success)
+            (run-tool "bash"
+                      (jobj "command" (format nil "mkdir '~A'" ps-name))
+                      context)
+          (ok success (format nil "PowerShell mkdir alias executes: ~A" message))
+          (ok (uiop:directory-exists-p ps-directory)
+              "PowerShell alias created directory"))))
+    (multiple-value-bind (message success)
+        (run-tool "bash" (jobj "command" "!mkdir workspace") context)
+      (ok (not success) "bash tool rejects leading bang command")
+      (ok (search "Syntax error" message)
+          "bash tool reports bang command syntax error"))))
 
 (defun commands-tests (root)
   (format t "~%-- Slash command completion --~%")
@@ -642,7 +726,7 @@ SECRET_SKILL_TOKEN
   (ok (stringp (operating-system-name)) "operating system detected")
   (ok (uiop:directory-exists-p (runtime-temporary-directory))
       "runtime temporary directory resolves to an existing directory")
-  #+windows
+  #+win32
   (flet ((normalize (text) (substitute #\/ #\\ text)))
     (check-equal (concat (normalize
                           (uiop:native-namestring
@@ -691,12 +775,33 @@ SECRET_SKILL_TOKEN
         "direct shell command arguments built")
     (check-equal "echo hello" (car (last argv)) "direct shell command preserved"))
   (ok (stringp (direct-shell-name)) "direct shell name detected")
-  (let ((argv (shell-command-arguments "echo hello" :transport "posix")))
+   (let ((argv (shell-command-arguments "echo hello" :transport "posix")))
     (ok (or (string= (car (last argv)) "echo hello")
             (string= (first argv) "/bin/sh"))
         "posix transport argv"))
+  (ok (handler-case
+          (progn (shell-command-arguments "!mkdir workspace") nil)
+        (tool-error (condition)
+          (search "Syntax error" (common-harness-error-message condition))))
+      "shell commands starting with ! report a syntax error")
   (ok (string= "PowerShell" (direct-shell-name "powershell"))
       "powershell transport label")
+  #+win32
+  (when (powershell-program)
+    (let* ((argv (shell-command-arguments "mkdir workspace"))
+           (program (string-downcase (first argv))))
+      (ok (or (search "powershell" program)
+              (search "pwsh" program))
+          "Windows auto transport always uses PowerShell")
+      (check-equal "mkdir workspace" (car (last argv))
+                   "PowerShell alias command preserved")))
+  (let ((*completion-transport* "powershell"))
+    (ok (find "mkdir" (shell-command-catalog) :key #'car :test #'string=)
+        "PowerShell alias catalog includes mkdir")
+    (ok (find "gci" (shell-command-catalog) :key #'car :test #'string=)
+        "PowerShell alias catalog includes gci")
+    (ok (find "sls" (shell-command-catalog) :key #'car :test #'string=)
+        "PowerShell alias catalog includes sls"))
   (ok (search "common-harness" (namestring (default-settings-path)))
       "default settings path uses common-harness directory"))
 
@@ -1626,10 +1731,10 @@ SECRET_SKILL_TOKEN
   (check-equal 1 (compare-versions "1.0.0" "0.9.9") "version compare newer")
   (check-equal 1 (compare-versions "0.0.2-patch1" "0.0.2")
                "patch release compares newer than base")
-  (check-equal 1 (compare-versions "0.0.4-patch5" "0.0.4")
-               "current patch release compares newer than base")
-  (check-equal 1 (compare-versions "0.0.4-patch5" "0.0.4-patch4")
-               "current patch release compares newer than previous patch")
+  (check-equal 1 (compare-versions "0.0.5" "0.0.4")
+               "official release compares newer than prior base")
+  (check-equal 1 (compare-versions "0.0.5" "0.0.4-patch5")
+               "official release compares newer than prior patch")
   (check-equal 1 (compare-versions "0.0.2-patch2" "0.0.2-patch1")
                "later patch compares newer")
   (check-equal 1 (compare-versions "0.0.3" "0.0.2-patch9")
@@ -1654,8 +1759,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-              (list :version "0.0.4-patch5" :tag "v0.0.4-patch5"
-                    :name "Common Harness v0.0.4-patch5 - NASCENSE-3"
+             (list :version "0.0.5" :tag "v0.0.5"
+                   :name "Common Harness v0.0.5 - TALOS"
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1663,8 +1768,8 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.4-patch5 · latest v0.0.4-patch5 · up to date"
-                      text)
+         (ok (search "Common Harness v0.0.5 · latest v0.0.5 · up to date"
+                     text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
                        "update up-to-date output is one compact line"))))
@@ -1679,8 +1784,8 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-          (ok (search "Common Harness v0.0.4-patch5 → v0.1.0 · update available — Run /update to install"
-                      text)
+         (ok (search "Common Harness v0.0.5 → v0.1.0 · update available — Run /update to install"
+                     text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)
                        "update check-only output is one compact line")))
@@ -2199,7 +2304,143 @@ SECRET_SKILL_TOKEN
             (ui-read-line scroll-ui :completion-enabled-p nil)
             (check-equal 3 (ui-scroll-offset scroll-ui)
                          "X10 mouse wheel up scrolls conversation"))
-        (clear-pending-input)))))
+        (clear-pending-input)))
+    ;; Dialog box style closes every line and pads body rows
+    (let* ((box-ui (make-ui settings :stream (make-string-output-stream)))
+           (lines (ui-box-lines box-ui :user "User ❯" "hello" 40)))
+      (ok (every (lambda (line) (= 40 (length (strip-ansi line)))) lines)
+          "dialogue box lines have equal visible width")
+      (ok (search (getf (ui-box-style box-ui) :vertical) (second lines))
+          "dialogue box body has right border")
+      (ok (search "hello" (second lines)) "dialogue box body rendered"))
+    ;; Terminal title states and ASCII animation
+    (let ((title-ui (make-ui settings :stream (make-string-output-stream))))
+      (ui-set-title-state title-ui :idle)
+      (check-equal ">_ Common Harness" (ui-terminal-title title-ui)
+                   "idle terminal title")
+      (ui-set-title-state title-ui :running)
+      (ok (search ">_Common Harness | Initiate Agent Session..."
+                  (ui-terminal-title title-ui))
+          "running terminal title")
+      (let ((first (ui-terminal-title title-ui)))
+        (ui-animate-title title-ui)
+        (ok (not (string= first (ui-terminal-title title-ui)))
+            "terminal title ASCII animation advances"))
+      (ui-set-title-state title-ui :done)
+      (check-equal ">_Common Harness | Mission Accomplished."
+                   (ui-terminal-title title-ui)
+                   "done terminal title"))
+    ;; Compact tool status lines and Ctrl+E expansion
+    (let* ((tool-ui (make-ui settings :stream (make-string-output-stream)))
+           (entry (make-ui-entry
+                   :kind :tool
+                   :text "mkdir workspace"
+                   :meta (list :name "bash"
+                               :summary "mkdir workspace"
+                               :result nil
+                               :success nil
+                               :elapsed nil))))
+      (setf (ui-thinking-expanded tool-ui) nil)
+      (let ((lines (ui-tool-entry-lines tool-ui entry 80)))
+        (ok (find-if (lambda (line)
+                       (search "Running Command: mkdir workspace" line))
+                     lines)
+            "running command compact display"))
+      (setf (ui-entry-meta entry)
+            (list :name "bash" :summary "mkdir workspace"
+                  :arguments "{\"command\":\"mkdir workspace\"}"
+                  :result "ok" :success t :elapsed 0.12d0))
+      (let ((lines (ui-tool-entry-lines tool-ui entry 80)))
+        (ok (find-if (lambda (line) (search "OK, 0.12s" line)) lines)
+            "successful command compact display")
+        (ok (find-if (lambda (line)
+                       (search "Running Command: mkdir workspace" line))
+                     lines)
+            "successful command keeps command text"))
+      (setf (ui-entry-meta entry)
+            (list :name "bash" :summary "mkdir workspace"
+                  :arguments "{\"command\":\"mkdir workspace\"}"
+                  :result "boom" :success nil :elapsed 0.34d0))
+      (ok (find-if (lambda (line) (search "FAILED, 0.34s" line))
+                   (ui-tool-entry-lines tool-ui entry 80))
+          "failed command compact display")
+      (setf (ui-thinking-expanded tool-ui) t)
+      (ok (find-if (lambda (line) (search "args:" line))
+                   (ui-tool-entry-lines tool-ui entry 80))
+          "Ctrl+E expands tool detail"))
+    ;; Plan markdown entry and TODO sidebar
+    (let* ((plan-ui (make-ui settings :stream (make-string-output-stream))))
+      (setf (ui-fullscreen-p plan-ui) t
+            (ui-width plan-ui) 100
+            (ui-height plan-ui) 28)
+      (ui-set-plan
+       plan-ui
+       (format nil "# Ship It~%~%1. Verify tests.")
+       (list (list :content "done task" :status "completed")
+             (list :content "active task" :status "in_progress")
+             (list :content "pending task" :status "pending"))
+       :path "PLAN.md")
+      (let ((output (get-output-stream-string (ui-stream plan-ui))))
+        (ok (search "Plan · PLAN.md" output) "plan markdown box rendered")
+        (ok (search "TODOs 1/3" output) "TODO sidebar shows completion count")
+        (ok (search "~done task~" output)
+            "completed TODO rendered wrapped in tildes")
+        (ok (search "▸ active task" output) "active TODO rendered")
+        (ok (search "○ pending task" output) "pending TODO rendered"))
+      (ui-clear-plan plan-ui)
+      (ok (null (ui-plan-todos plan-ui)) "plan cleared"))
+    ;; Skill manager popup supports delete and load from path
+    (let* ((modal-ui (make-ui settings :stream (make-string-output-stream)))
+           (managed-dir (merge-pathnames "managed-skills-unit/" root))
+           (managed-path (merge-pathnames "managed-one/SKILL.md" managed-dir))
+           (skills (list (make-skill :name "skill0"
+                                     :description "Built in"
+                                     :body ""
+                                     :path nil)
+                         (make-skill :name "managed-one"
+                                     :description "Managed skill"
+                                     :body ""
+                                     :path managed-path)))
+           (deleted '())
+           (installed '())
+           (reloads 0)
+           (reload-fn (lambda ()
+                        (incf reloads)
+                        skills)))
+      (setf (ui-fullscreen-p modal-ui) t
+            (ui-raw-mode-p modal-ui) t
+            (ui-width modal-ui) 100
+            (ui-height modal-ui) 30)
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string (string #\Escape) "[B" "d" (string #\Escape)))
+      (unwind-protect
+          (ui-run-skills-modal
+           modal-ui skills
+           :managed-dir managed-dir
+           :reload-fn reload-fn
+           :delete-fn (lambda (skill) (push (skill-name skill) deleted))
+           :install-fn (lambda (path) (push path installed) (first skills)))
+        (clear-pending-input))
+      (check-equal '("managed-one") deleted
+                   "skills popup deletes selected managed skill")
+      (ok (plusp reloads) "skills popup reloads after action")
+      (let ((output (get-output-stream-string (ui-stream modal-ui))))
+        (ok (search "[managed]" output) "skills popup labels managed source"))
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string "a" "extra-skill-path"
+                    (string #\Return) (string #\Escape)))
+      (unwind-protect
+          (ui-run-skills-modal
+           modal-ui skills
+           :managed-dir managed-dir
+           :reload-fn reload-fn
+           :delete-fn (lambda (skill) (declare (ignore skill)))
+           :install-fn (lambda (path) (push path installed) (first skills)))
+        (clear-pending-input))
+      (check-equal '("extra-skill-path") installed
+                   "skills popup loads skill from path"))))
 
 (defun main ()
   (let ((root (make-test-directory)))

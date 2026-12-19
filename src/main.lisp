@@ -287,6 +287,8 @@
 
 (defun reset-dialog-view (runtime)
   (let ((ui (runtime-ui runtime)))
+    (when ui
+      (ui-clear-plan ui))
     (when (ui-fullscreen-p ui)
       (ui-clear-transcript ui)
       (ui-banner ui (runtime-skills runtime)))))
@@ -332,16 +334,28 @@
     (setf *watcher-paused* nil)
     #+sb-thread
     (let* ((stop-cell (list nil))
+           (next-title-frame (get-internal-real-time))
            (thread
              (sb-thread:make-thread
               (lambda ()
                 (loop while (not (car stop-cell))
-                      do (unless *watcher-paused*
-                           (let ((character (read-stdin-char 0)))
-                             (when character
-                               (if (char= character #\Escape)
-                                   (watcher-handle-escape settings)
-                                   (queue-input-char character)))))
+                      do (let ((now (get-internal-real-time)))
+                           (unless *watcher-paused*
+                             (let ((character (read-stdin-char 0)))
+                               (when character
+                                 (cond
+                                   ((char= character #\Escape)
+                                    (watcher-handle-escape settings))
+                                   ((= (char-code character) 5)
+                                    (ui-toggle-thinking-expanded ui))
+                                   (t
+                                    (queue-input-char character))))))
+                           (when (and (eq (ui-title-state ui) :running)
+                                      (>= now next-title-frame))
+                             (setf next-title-frame
+                                   (+ now (round (* 0.14
+                                                    internal-time-units-per-second))))
+                             (ui-animate-title ui)))
                          (sleep 0.02)))
               :name "common-harness-input-watcher")))
       (list :thread thread :stop-cell stop-cell))
@@ -440,33 +454,36 @@
                   (list (list :role :user :text text)))
           (runtime-usage-reset-p runtime) nil)
     (refresh-ui-status runtime)
-    (handler-case
-        (multiple-value-bind (messages last-text)
-            (run-agent-turn settings
-                            (settings-provider settings)
-                            (runtime-system runtime)
-                            (runtime-messages runtime)
-                            (runtime-skills runtime)
-                            ui
-                            :confirm-fn confirm-fn
-                            :on-usage (lambda (usage turn)
-                                        (declare (ignore turn))
-                                        (record-usage runtime usage)))
-          (setf (runtime-messages runtime) messages)
-          (sync-current-dialog runtime)
-          (when (runtime-session-name runtime)
-            (handler-case
-                (save-session settings (runtime-session-name runtime) messages)
-              (error (condition)
-                (ui-warning ui "Could not auto-save session ~A: ~A"
-                            (runtime-session-name runtime) condition))))
-          (refresh-ui-status runtime)
-          last-text)
-      (harness-interrupted (condition)
-        (setf (runtime-messages runtime) previous-messages)
-        (sync-current-dialog runtime)
-        (refresh-ui-status runtime)
-        (error condition)))))
+    (ui-set-title-state ui :running)
+    (unwind-protect
+         (handler-case
+             (multiple-value-bind (messages last-text)
+                 (run-agent-turn settings
+                                 (settings-provider settings)
+                                 (runtime-system runtime)
+                                 (runtime-messages runtime)
+                                 (runtime-skills runtime)
+                                 ui
+                                 :confirm-fn confirm-fn
+                                 :on-usage (lambda (usage turn)
+                                             (declare (ignore turn))
+                                             (record-usage runtime usage)))
+               (setf (runtime-messages runtime) messages)
+               (sync-current-dialog runtime)
+               (when (runtime-session-name runtime)
+                 (handler-case
+                     (save-session settings (runtime-session-name runtime) messages)
+                   (error (condition)
+                     (ui-warning ui "Could not auto-save session ~A: ~A"
+                                 (runtime-session-name runtime) condition))))
+               (refresh-ui-status runtime)
+               last-text)
+           (harness-interrupted (condition)
+             (setf (runtime-messages runtime) previous-messages)
+             (sync-current-dialog runtime)
+             (refresh-ui-status runtime)
+             (error condition)))
+      (ui-set-title-state ui :done))))
 
 (defun interactive-send (runtime text)
   (handler-case
@@ -1603,14 +1620,28 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            (multiple-value-bind (subcommand rest) (split-first-word arguments)
              (let ((sub (string-downcase subcommand)))
                (cond
-                 ((string-empty-p sub)
-                  (ui-skill-list ui (runtime-skills runtime)))
+                 ((or (string-empty-p sub)
+                      (string= sub "manage"))
+                  (if (and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+                      (ui-run-skills-modal
+                       ui
+                       (runtime-skills runtime)
+                       :managed-dir (settings-managed-skills-dir settings)
+                       :reload-fn (lambda () (reload-skills runtime))
+                       :delete-fn (lambda (skill)
+                                    (remove-managed-skill
+                                     skill (settings-managed-skills-dir settings)))
+                       :install-fn (lambda (path)
+                                     (install-skill-from-path
+                                      path (settings-managed-skills-dir settings))))
+                      (ui-skill-list ui (runtime-skills runtime))))
                  ((string= sub "reload")
                   (let ((skills (reload-skills runtime)))
                     (ui-info ui "Reloaded ~D skill~:P." (length skills))))
-                 ((string= sub "add")
+                 ((member sub '("add" "load") :test #'string=)
                   (when (string-empty-p rest)
-                    (error 'common-harness-error :message "Use /skills add PATH."))
+                    (error 'common-harness-error
+                           :message "Use /skills add PATH or /skills load PATH."))
                   (multiple-value-bind (skill target)
                       (install-skill-from-path rest (settings-managed-skills-dir settings))
                     (reload-skills runtime)
@@ -1629,7 +1660,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                     (ui-info ui "Removed skill ~A." (skill-name skill))))
                  (t
                   (error 'common-harness-error
-                         :message "Use /skills, /skills reload, /skills add PATH, or /skills remove NAME.")))))
+                         :message "Use /skills [manage], /skills reload, /skills add|load PATH, or /skills remove NAME.")))))
            nil)
           ((string= command "skill")
            (if (string-empty-p arguments)
@@ -1836,6 +1867,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
 
 (defun run-once (runtime prompt)
   (let ((ui (runtime-ui runtime)))
+    (ui-set-title-state ui :idle)
     (ui-user-message ui prompt)
     (cond
       ((and (plusp (length prompt))
@@ -1875,6 +1907,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
   (let ((ui (runtime-ui runtime)))
     (setf (runtime-interactive-p runtime) t)
     (ui-enter-fullscreen ui)
+    (ui-set-title-state ui :idle)
     (let ((exit-code
             (unwind-protect
                  (progn
@@ -1980,7 +2013,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                                   (t
                                    (turn-and-retry trimmed :display-user nil)
                                    nil))))))))))
-              (ui-leave-fullscreen ui))))
+              (ui-leave-fullscreen ui)
+              (ui-set-title-state ui :idle))))
       (if (runtime-restart-requested-p runtime)
           (restart-harness runtime)
           exit-code))))

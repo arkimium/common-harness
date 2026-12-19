@@ -182,7 +182,12 @@ and PATH separators."
 (defun shell-command-arguments (command &key transport)
   "Return argv for running COMMAND through the configured shell transport.
 TRANSPORT is auto (default), posix, powershell, or cmd."
-  (let ((transport (string-downcase (or transport "auto"))))
+  (let* ((transport (string-downcase (or transport "auto")))
+         (trimmed (string-left-trim '(#\Space #\Tab) (or command ""))))
+    (when (and (plusp (length trimmed)) (char= (char trimmed 0) #\!))
+      (error 'tool-error
+             :message (format nil "Syntax error: shell commands must not start with '!': ~A"
+                              command)))
     (cond
       ((string= transport "posix")
        (if (windows-p)
@@ -204,8 +209,10 @@ TRANSPORT is auto (default), posix, powershell, or cmd."
            (error 'tool-error
                   :message "cmd.exe transport is only available on Windows.")))
       ((and (windows-p)
-            (powershell-program)
-            (powershell-syntax-command-p command))
+            (powershell-program))
+       ;; On Windows run every auto-transport command through PowerShell so
+       ;; aliases and functions behave exactly as they do in a PowerShell
+       ;; terminal instead of being misrouted to cmd.exe.
        (powershell-command-arguments command (powershell-program)))
       ((windows-p)
        (cmd-command-arguments command))

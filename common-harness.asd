@@ -1,6 +1,6 @@
 (defsystem "common-harness"
   :description "Common Harness — a coding agent terminal harness in Common Lisp."
-  :version "0.0.4"
+  :version "0.0.5"
   :serial t
   :components
   ((:module "src"

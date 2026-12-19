@@ -105,50 +105,71 @@
            :path file))))))
 
 (defun load-skills (directories)
-  "Load skills from directories, always including built-in skill0.
+  "Load all unique skills from directories, always including built-in skill0.
+There is no cap on the number of loaded skills. Duplicate directory or file
+paths are ignored silently; only a different file defining an already loaded
+skill name produces a warning.
 Returns (values skills warnings)."
   (let ((skills (builtin-skills))
         (seen (make-hash-table :test 'equal))
+        (seen-directories (make-hash-table :test 'equal))
+        (seen-files (make-hash-table :test 'equal))
         (warnings '()))
     (dolist (skill skills)
       (setf (gethash (skill-name skill) seen) skill))
     (labels ((add-skill (file)
-               (handler-case
-                   (let ((skill (load-skill-file file)))
-                     (let ((existing (gethash (skill-name skill) seen)))
-                       (if existing
-                           (push (format nil "Skipping duplicate skill ~A at ~A (already loaded from ~A)."
-                                         (skill-name skill)
-                                         (uiop:native-namestring file)
-                                         (uiop:native-namestring (skill-path existing)))
-                                 warnings)
-                           (progn
-                             (setf (gethash (skill-name skill) seen) skill)
-                             (push skill skills)))))
-                 (error (condition)
-                   (push (format nil "Cannot load skill ~A: ~A"
-                                 (uiop:native-namestring file)
-                                 condition)
-                         warnings)))))
+               (let ((file-key (canonical-path-key file)))
+                 (unless (gethash file-key seen-files)
+                   (setf (gethash file-key seen-files) t)
+                   (handler-case
+                       (let ((skill (load-skill-file file)))
+                         (let ((existing (gethash (skill-name skill) seen)))
+                           (if existing
+                               (unless (and (skill-path existing)
+                                            (string= (canonical-path-key
+                                                      (skill-path existing))
+                                                     file-key))
+                                 (push (format nil "Skipping duplicate skill ~A at ~A (already loaded from ~A)."
+                                               (skill-name skill)
+                                               (uiop:native-namestring file)
+                                               (uiop:native-namestring (skill-path existing)))
+                                       warnings))
+                               (progn
+                                 (setf (gethash (skill-name skill) seen) skill)
+                                 (push skill skills)))))
+                     (error (condition)
+                       (push (format nil "Cannot load skill ~A: ~A"
+                                     (uiop:native-namestring file)
+                                     condition)
+                             warnings))))))
+             (scan-directory (directory &key include-self)
+               (let ((directory-key (canonical-path-key directory)))
+                 (when (and (uiop:directory-exists-p directory)
+                            (not (gethash directory-key seen-directories)))
+                   (setf (gethash directory-key seen-directories) t)
+                   (when include-self
+                     (let ((own (merge-pathnames "SKILL.md" directory)))
+                       (when (probe-file own)
+                         (add-skill own))))
+                   (handler-case
+                       (dolist (subdirectory
+                                (sort (copy-list (uiop:subdirectories directory))
+                                      #'string<
+                                      :key #'namestring))
+                         (let ((file (merge-pathnames "SKILL.md" subdirectory)))
+                           (if (probe-file file)
+                               (progn
+                                 (add-skill file)
+                                 (scan-directory subdirectory :include-self nil))
+                               (scan-directory subdirectory :include-self t))))
+                     (error (condition)
+                       (push (format nil "Cannot scan skills directory ~A: ~A"
+                                     (uiop:native-namestring directory)
+                                     condition)
+                             warnings)))))))
       (dolist (directory directories)
-        (when (uiop:directory-exists-p directory)
-          (let ((own (merge-pathnames "SKILL.md" directory)))
-            (when (probe-file own)
-              (add-skill own)))
-          (handler-case
-              (dolist (subdirectory
-                       (sort (uiop:subdirectories directory)
-                             #'string<
-                             :key #'namestring))
-                (let ((file (merge-pathnames "SKILL.md" subdirectory)))
-                  (when (probe-file file)
-                    (add-skill file))))
-            (error (condition)
-              (push (format nil "Cannot scan skills directory ~A: ~A"
-                            (uiop:native-namestring directory)
-                            condition)
-                    warnings)))))
-    (values (nreverse skills) (nreverse warnings)))))
+        (scan-directory directory :include-self t)))
+    (values (nreverse skills) (nreverse warnings))))
 
 (defun find-skill (skills name)
   (find name skills :key #'skill-name :test #'string-equal))

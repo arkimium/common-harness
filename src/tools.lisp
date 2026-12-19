@@ -9,7 +9,8 @@
 
 (defstruct tool-context
   settings
-  skills)
+  skills
+  ui)
 
 ;;;; Argument helpers
 
@@ -106,13 +107,18 @@ is an input-delay utility with incompatible arguments, so never use it."
   '("get-childitem" "gci" "ls" "dir" "get-location" "gl" "pwd"
     "get-content" "gc" "cat" "type" "get-item" "gi" "test-path"
     "resolve-path" "get-date" "get-process" "gps" "get-service" "gsv"
-    "get-command" "gcm" "get-help" "man" "select-string" "sls"
-    "write-output" "echo" "write-host" "measure-object" "format-table"
-    "ft" "format-list" "fl" "format-wide" "fw" "out-string"
+    "get-command" "gcm" "get-help" "man" "help" "select-string" "sls"
+    "write-output" "echo" "write" "write-host" "measure-object" "measure"
+    "format-table" "ft" "format-list" "fl" "format-wide" "fw"
+    "format-custom" "fc" "out-string" "out-host" "oh"
     "sort-object" "sort" "where-object" "where" "select-object" "select"
-    "foreach-object" "foreach" "out-host" "write-progress" "get-filehash"
-    "get-acl" "join-path" "split-path" "convertto-json" "convertfrom-json"
-    "get-variable" "get-member" "gm" "compare-object" "diff"))
+    "foreach-object" "foreach" "group-object" "group" "write-progress"
+    "get-filehash" "get-acl" "join-path" "split-path" "convertto-json"
+    "convertfrom-json" "compare-object" "diff" "compare" "get-variable"
+    "gv" "get-member" "gm" "get-alias" "gal" "get-history" "history"
+    "ghy" "get-module" "gmo" "get-itemproperty" "gp" "get-psdrive" "gdr"
+    "get-job" "gjb" "get-unique" "gu" "convert-path" "cvpa" "tee-object"
+    "tee" "import-csv" "ipcsv" "export-csv" "epcsv"))
 
 (defparameter *unsafe-command-fragments*
   '("$(" "`" "${" "> " ">>" " >" " <" "2>" "&>" "$env:" "$ENV:"))
@@ -646,6 +652,140 @@ thread so timeouts also work on macOS and Windows."
            (values (format nil "grep exited with code ~D~%~A"
                            exit-code output)
                    nil)))))))
+
+;;;; plan / TODO tracking
+
+(defun normalize-plan-status (value)
+  (let ((status (string-downcase (trim-string (or value "pending")))))
+    (cond
+      ((member status '("completed" "complete" "done" "finished") :test #'string=)
+       "completed")
+      ((member status '("in_progress" "in-progress" "in progress" "active" "doing")
+               :test #'string=)
+       "in_progress")
+      ((member status '("pending" "todo" "not_started" "not-started" "open")
+               :test #'string=)
+       "pending")
+      (t
+       (error 'tool-error
+              :message (format nil "Unknown TODO status ~S; use pending, in_progress, or completed."
+                               value))))))
+
+(defun plan-todos-from-markdown (text)
+  "Extract `- [ ] task`, `- [x] task`, and `- [~] task` lines from markdown."
+  (loop for line in (split-lines (or text ""))
+        for trimmed = (trim-string line)
+        for marker = (and (>= (length trimmed) 5)
+                          (member (char trimmed 0) '(#\- #\*) :test #'char=)
+                          (member (char trimmed 1) '(#\Space #\Tab) :test #'char=)
+                          (char= (char trimmed 2) #\[)
+                          (char= (char trimmed 4) #\])
+                          (char trimmed 3))
+        when marker
+          collect (let* ((status (cond
+                                   ((member marker '(#\x #\X)) "completed")
+                                   ((char= marker #\~) "in_progress")
+                                   (t "pending")))
+                         (content (trim-string (subseq trimmed 5)))
+                         (content (if (and (string-prefix-p "~" content)
+                                           (string-suffix-p "~" content)
+                                           (> (length content) 1))
+                                      (subseq content 1 (1- (length content)))
+                                      content)))
+                    (list :content content :status status))))
+
+(defun parse-plan-todos (raw)
+  (let ((items (cond
+                 ((or (null raw) (eq raw :null)) nil)
+                 ((vectorp raw) (coerce raw 'list))
+                 ((listp raw) raw)
+                 (t
+                  (error 'tool-error
+                         :message "argument \"todos\" must be an array.")))))
+    (loop for item in items
+          do (unless (hash-table-p item)
+               (error 'tool-error
+                      :message "Each TODO must be an object with content and status."))
+          collect (let ((content (gethash "content" item))
+                        (status (gethash "status" item)))
+                    (unless (and (stringp content)
+                                 (not (string-empty-p (trim-string content))))
+                      (error 'tool-error
+                             :message "Each TODO content must be a non-empty string."))
+                    (list :content (trim-string content)
+                          :status (normalize-plan-status
+                                   (if (stringp status) status "pending")))))))
+
+(defun plan-todos-markdown (todos)
+  (with-output-to-string (out)
+    (format out "## TODOs~%~%")
+    (dolist (todo todos)
+      (let ((status (getf todo :status))
+            (content (getf todo :content)))
+        (format out "- [~A] ~A~%"
+                (cond
+                  ((string= status "completed") "x")
+                  ((string= status "in_progress") "~")
+                  (t " "))
+                (if (string= status "completed")
+                    (concat "~" content "~")
+                    content))))))
+
+(defun plan-markdown-document (plan todos)
+  (let* ((plan (and (stringp plan) (trim-string plan)))
+         (has-plan (and plan (not (string-empty-p plan)))))
+    (cond
+      ((and has-plan todos)
+       (concat plan
+               (string #\Newline) (string #\Newline)
+               (plan-todos-markdown todos)))
+      (has-plan plan)
+      (todos (concat "# Plan" (string #\Newline) (string #\Newline)
+                     (plan-todos-markdown todos)))
+      (t
+       (error 'tool-error
+              :message "update_plan needs a markdown plan or a todos array.")))))
+
+(defun tool-update-plan (arguments context)
+  (let* ((raw-plan (gethash "plan" arguments))
+         (raw-todos (gethash "todos" arguments))
+         (plan-text (cond
+                      ((stringp raw-plan) raw-plan)
+                      ((or (null raw-plan) (eq raw-plan :null)) nil)
+                      (t
+                       (error 'tool-error
+                              :message "argument \"plan\" must be a string."))))
+         (todos (if (or (null raw-todos) (eq raw-todos :null))
+                    (if plan-text
+                        (plan-todos-from-markdown plan-text)
+                        nil)
+                    (parse-plan-todos raw-todos)))
+         (path-value (gethash "path" arguments))
+         (path-string (cond
+                        ((or (null path-value) (eq path-value :null)) "PLAN.md")
+                        ((stringp path-value)
+                         (unless (string-empty-p (trim-string path-value))
+                           (trim-string path-value)))
+                        (t
+                         (error 'tool-error
+                                :message "argument \"path\" must be a string."))))
+         (document (plan-markdown-document plan-text todos))
+         (path (resolve-tool-path (or path-string "PLAN.md"))))
+    (write-text-file path document)
+    (let ((ui (tool-context-ui context)))
+      (when ui
+        (ui-set-plan ui document todos :path (or path-string "PLAN.md"))))
+    (let* ((completed (count-if (lambda (todo)
+                                  (string= (getf todo :status) "completed"))
+                                todos))
+           (active (count-if (lambda (todo)
+                               (string= (getf todo :status) "in_progress"))
+                             todos))
+           (pending (- (length todos) completed active)))
+      (values
+       (format nil "Plan written to ~A. TODOs: ~D completed, ~D in progress, ~D pending.~%~%~A"
+               (or path-string "PLAN.md") completed active pending document)
+       t))))
 
 ;;;; skill
 
@@ -1528,6 +1668,30 @@ thread so timeouts also work on macOS and Windows."
                         "description" "Optional file glob, for example *.lisp."))
      '("pattern"))
     :handler #'tool-grep)
+   (make-tool
+    :name "update_plan"
+    :description "Write a markdown plan file and update the right-hand TODO sidebar. Use this first when starting a task with a plan; mark finished TODOs completed so they render as ~done~."
+    :parameters
+    (object-schema
+     (jobj "plan"
+           (jobj "type" "string"
+                 "description" "Markdown plan text. Written to PLAN.md together with the TODO checklist.")
+           "todos"
+           (jobj "type" "array"
+                 "description" "Ordered task list shown in the TODO sidebar."
+                 "items" (jobj "type" "object"
+                               "properties"
+                               (jobj "content" (jobj "type" "string"
+                                                     "description" "Task description.")
+                               "status" (jobj "type" "string"
+                                              "enum" (jarr "pending" "in_progress" "completed")
+                                              "description" "Task status."))
+                               "required" (jarr "content" "status")))
+           "path"
+           (jobj "type" "string"
+                 "description" "Plan markdown path (default PLAN.md)."))
+     '())
+    :handler #'tool-update-plan)
    (make-tool
     :name "skill"
     :description "Load a skill's complete SKILL.md instructions by name. Use this when a task matches one of the available skills."
