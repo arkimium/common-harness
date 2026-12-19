@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.4-patch2 - NASCENSE-3** is a coding-agent harness written in
+**Common Harness v0.0.4-patch3 - NASCENSE-3** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -37,6 +37,19 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.4-patch3 (NASCENSE-3)
+
+- New settings default to `User` and `Assistant` identity labels.
+- Windows update temp resolution no longer falls back to UIOP's build-time
+  path, and falls back to the executable or working directory if the configured
+  temp location cannot be created.
+- `/update force` is offered in completion and runs regardless of the tool
+  permission mode.
+- Update/confirmation popups select with Up/Down keys instead of Left/Right.
+- Installations older than v0.0.4-patch2 (including v0.0.4 and
+  v0.0.4-patch1) need a one-time reinstall because their packaged updater still
+  uses the build runner's temp path.
 
 ### What's new in v0.0.4-patch2 (NASCENSE-3)
 
@@ -96,7 +109,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.4-patch2 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.4-patch3 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -106,7 +119,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.4-patch2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.4-patch3 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -151,7 +164,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.4-patch2 - NASCENSE-3
+./dist/cm --version           # Common Harness v0.0.4-patch3 - NASCENSE-3
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
