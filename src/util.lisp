@@ -241,27 +241,39 @@
 (defun expand-directory (path)
   (uiop:ensure-directory-pathname (expand-path path)))
 
-(defun runtime-temporary-directory ()
-  "Resolve the host temporary directory at runtime.
-UIOP caches *temporary-directory* during a build, which can bake the
-builder's temp path into a saved executable; never reuse that cached path."
+(defun runtime-user-home-directory ()
+  "Resolve the user's home directory (~) at runtime."
   (flet ((configured-directory (value)
            (let ((trimmed (and value (trim-string value))))
              (when (and trimmed (not (string-empty-p trimmed)))
                (expand-directory trimmed)))))
-    (or (configured-directory
-         (getenv-any '("COMMON_HARNESS_TEMP_DIR" "TMPDIR" "TEMP" "TMP")))
+    (or (configured-directory (getenv-any '("USERPROFILE" "HOME")))
+        (handler-case (configured-directory "~/")
+          (error () nil)))))
+
+(defun runtime-temporary-directory ()
+  "Resolve the host temporary directory at runtime.
+On Windows the default is ~/AppData/Local/Temp/ under the user's home
+directory. UIOP caches *temporary-directory* during a build, which can bake
+the builder's temp path into a saved executable; never reuse that cached path."
+  (flet ((configured-directory (value)
+           (let ((trimmed (and value (trim-string value))))
+             (when (and trimmed (not (string-empty-p trimmed)))
+               (expand-directory trimmed)))))
+    (or (configured-directory (uiop:getenv "COMMON_HARNESS_TEMP_DIR"))
         #+windows
-        (let ((local (configured-directory (uiop:getenv "LOCALAPPDATA"))))
-          (when local
-            (expand-directory (merge-pathnames "Temp/" local))))
-        #+windows
-        (let ((profile (configured-directory (uiop:getenv "USERPROFILE"))))
-          (when profile
+        (let ((home (runtime-user-home-directory)))
+          (when home
             (expand-directory
-             (merge-pathnames "AppData/Local/Temp/" profile))))
+             (merge-pathnames "AppData/Local/Temp/" home))))
+        #-windows
+        (configured-directory (getenv-any '("TMPDIR" "TEMP" "TMP")))
         #-windows
         (configured-directory "/tmp")
+        (let ((home (runtime-user-home-directory)))
+          (when home
+            (expand-directory
+             (merge-pathnames ".common-harness-tmp/" home))))
         (expand-directory ".common-harness-tmp/"))))
 
 (defun ensure-parent-directories (path)

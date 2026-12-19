@@ -32,19 +32,9 @@
                        (get-universal-time)
                        (random 1000000000)
                        (or type "tmp")))
-         (bases (list (runtime-temporary-directory)
-                      (merge-pathnames ".common-harness-tmp/"
-                                       (uiop:getcwd))))
-         (last-error nil))
-    (loop for base in bases
-          for path = (merge-pathnames name base)
-          do (handler-case
-                 (progn
-                   (ensure-directories-exist path)
-                   (return-from temporary-file-pathname path))
-               (error (condition)
-                 (setf last-error condition))))
-    (error last-error)))
+         (path (merge-pathnames name (runtime-temporary-directory))))
+    (ensure-directories-exist path)
+    path))
 
 (defmacro with-request-body-file ((&key pathname stream prefix type)
                                   &body body)

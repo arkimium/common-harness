@@ -642,6 +642,15 @@ SECRET_SKILL_TOKEN
   (ok (stringp (operating-system-name)) "operating system detected")
   (ok (uiop:directory-exists-p (runtime-temporary-directory))
       "runtime temporary directory resolves to an existing directory")
+  #+windows
+  (flet ((normalize (text) (substitute #\/ #\\ text)))
+    (check-equal (concat (normalize
+                          (uiop:native-namestring
+                           (runtime-user-home-directory)))
+                         "AppData/Local/Temp/")
+                 (normalize
+                  (uiop:native-namestring (runtime-temporary-directory)))
+                 "Windows default temp directory is under home AppData"))
   (let ((body-path nil))
     (with-request-body-file (:pathname path
                              :stream stream
