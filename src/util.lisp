@@ -244,20 +244,25 @@
 (defun runtime-temporary-directory ()
   "Resolve the host temporary directory at runtime.
 UIOP caches *temporary-directory* during a build, which can bake the
-builder's temp path into a saved executable; saved binaries must re-read the
-current environment instead."
+builder's temp path into a saved executable; never reuse that cached path."
   (flet ((configured-directory (value)
            (let ((trimmed (and value (trim-string value))))
              (when (and trimmed (not (string-empty-p trimmed)))
                (expand-directory trimmed)))))
-    (or (configured-directory (getenv-any '("TMPDIR" "TEMP" "TMP")))
+    (or (configured-directory
+         (getenv-any '("COMMON_HARNESS_TEMP_DIR" "TMPDIR" "TEMP" "TMP")))
         #+windows
         (let ((local (configured-directory (uiop:getenv "LOCALAPPDATA"))))
           (when local
             (expand-directory (merge-pathnames "Temp/" local))))
+        #+windows
+        (let ((profile (configured-directory (uiop:getenv "USERPROFILE"))))
+          (when profile
+            (expand-directory
+             (merge-pathnames "AppData/Local/Temp/" profile))))
         #-windows
         (configured-directory "/tmp")
-        (uiop:temporary-directory))))
+        (expand-directory ".common-harness-tmp/"))))
 
 (defun ensure-parent-directories (path)
   (ensure-directories-exist path))

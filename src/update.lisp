@@ -412,12 +412,29 @@ executable, but it can rename it before placing the new image in its place."
     target))
 
 (defun update-temp-directory (release)
-  (ensure-directories-exist
-   (merge-pathnames
-    (format nil "common-harness-update-~A-~D/"
-            (or (getf release :version) "new")
-            (get-universal-time))
-    (runtime-temporary-directory))))
+  (let* ((name (format nil "common-harness-update-~A-~D/"
+                       (or (getf release :version) "new")
+                       (get-universal-time)))
+         (executable (ignore-errors (current-executable-path)))
+         (bases (remove-if-not
+                 #'pathnamep
+                 (list (runtime-temporary-directory)
+                       (and executable
+                            (merge-pathnames
+                             ".common-harness-update/"
+                             (uiop:pathname-directory-pathname executable)))
+                       (merge-pathnames ".common-harness-update/"
+                                        (uiop:getcwd)))))
+         (last-error nil))
+    (loop for base in bases
+          for candidate = (merge-pathnames name base)
+          do (handler-case
+                 (progn
+                   (ensure-directories-exist candidate)
+                   (return-from update-temp-directory candidate))
+               (error (condition)
+                 (setf last-error condition))))
+    (error last-error)))
 
 (defun update-source-checkout (source-root tarball-url zipball-url
                                &key archive on-progress)

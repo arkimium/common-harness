@@ -767,7 +767,7 @@
 
 (defun default-settings-object ()
   (jobj "provider" "deepseek"
-        "identity" (jobj "user" "You"
+        "identity" (jobj "user" "User"
                          "assistant" "Assistant")
         "agent" (jobj "name" "expert"
                       "thinking" "high"
@@ -1150,7 +1150,7 @@
                  (handler-case
                      (sanitize-label (or (let ((value (jget identity "user")))
                                            (and (stringp value) value))
-                                         "You"))
+                                         "User"))
                    (common-harness-error (condition)
                      (error 'settings-error :message (common-harness-error-message condition)))))
                (assistant-label

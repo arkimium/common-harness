@@ -1608,7 +1608,7 @@ queue when active. SECONDS is the readiness wait timeout."
                         content)))
        (push "" content)
        (push (paint-role ui :muted
-                         "←/→ select · Enter confirm · y allow · n deny · Esc cancel")
+                         "↑/↓ select · Enter confirm · y allow · n deny · Esc cancel")
              content))
       ((eq kind :choose)
        (when (and (ui-modal-message modal)
@@ -1725,7 +1725,7 @@ queue when active. SECONDS is the readiness wait timeout."
                 :message prompt-text
                 :items '("Allow" "Deny")
                 :selected 1
-                :help "←/→ · Enter · y/n · Esc")))
+                :help "↑/↓ · Enter · y/n · Esc")))
     (setf *watcher-paused* t
           (ui-modal ui) modal)
     (unwind-protect
@@ -1736,10 +1736,10 @@ queue when active. SECONDS is the readiness wait timeout."
                (cond
                  ((or (eq event :escape))
                   (return nil))
-                 ((eq event :left)
+                 ((or (eq event :up) (eq event :wheel-up))
                   (setf (ui-modal-selected modal)
                         (mod (1- (ui-modal-selected modal)) 2)))
-                 ((or (eq event :right) (eq event :tab))
+                 ((or (eq event :down) (eq event :wheel-down))
                   (setf (ui-modal-selected modal)
                         (mod (1+ (ui-modal-selected modal)) 2)))
                  ((eq event :enter)

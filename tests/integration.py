@@ -1801,7 +1801,9 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
               session.text()[-1200:])
         check("Update available" in session.text(),
               "update offer uses a popup window")
-        session.send(b"y")
+        check("↑/↓ select" in session.text(),
+              "update offer advertises Up/Down selection")
+        session.send(b"\x1b[A\r")
         downloading = session.read_until(
             lambda data: b"Downloading Common Harness v0.0.5" in data,
             timeout=10.0,

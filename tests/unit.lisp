@@ -77,7 +77,7 @@
   (let* ((fresh-path (merge-pathnames "fresh/settings.json" root))
          (fresh (load-settings :settings-path fresh-path)))
     (ok (probe-file fresh-path) "creates a default settings file")
-    (check-equal "You" (settings-identity-user fresh)
+    (check-equal "User" (settings-identity-user fresh)
                  "default user label")
     (check-equal "Assistant" (settings-identity-assistant fresh)
                  "default assistant label")
@@ -434,6 +434,9 @@ SECRET_SKILL_TOKEN
     (check-equal '("/permissions allow" "/permissions ask" "/permissions readonly")
                  (mapcar #'completion-item-value items)
                  "permissions options completion"))
+  (let ((items (completion-items-for-input "/update")))
+    (ok (find "/update force" items :key #'completion-item-value :test #'string=)
+        "update completion includes force"))
   (let ((items (completion-items-for-input "/settings")))
     (check-equal '("/settings show" "/settings set")
                  (mapcar #'completion-item-value items)
@@ -1686,6 +1689,38 @@ SECRET_SKILL_TOKEN
             "force update announces reinstall")
         (ok (search "mock forced reinstall" text)
             "force update output")))
+    (let* ((slash-settings
+             (load-settings :settings-path
+                            (merge-pathnames "settings.json" root)))
+           (stream (make-string-output-stream))
+           (ui (make-ui slash-settings :stream stream))
+           (runtime (make-runtime :settings slash-settings
+                                  :ui ui
+                                  :cli (make-cli :skills-dirs '())
+                                  :system ""
+                                  :messages nil))
+           (current-release (list :version +version+
+                                  :tag (concat "v" +version+)
+                                  :name +release-name+
+                                  :html-url "https://example.test/release"
+                                  :tarball-url nil :zipball-url nil :assets nil))
+           (*release-fetcher* (lambda () current-release))
+           (applied nil)
+           (*update-applier* (lambda (release)
+                               (setf applied (getf release :version))
+                               "mock slash force")))
+      (setf (settings-permissions slash-settings) "readonly")
+      (handle-command runtime "/update force")
+      (check-equal +version+ applied
+                   "slash /update force runs in readonly mode")
+      (ok (search "mock slash force" (get-output-stream-string stream))
+          "slash /update force output"))
+    (let ((temp (update-temp-directory (list :version "unit"))))
+      (ok (uiop:directory-exists-p temp)
+          "update temp directory created")
+      (ok (search "common-harness-update-unit-"
+                  (uiop:native-namestring temp))
+          "update temp directory named for release"))
     (let* ((stream (make-string-output-stream))
            (ui (make-ui settings :stream stream))
            (release (list :version "0.1.0" :tag "v0.1.0"
@@ -2008,16 +2043,22 @@ SECRET_SKILL_TOKEN
                             +release-name+)
                     output)
             "fullscreen Common Harness line uses theme header style")))
-    ;; Horizontal confirm uses Left/Right
+    ;; Confirm popup selects with Up/Down
     (setf (ui-fullscreen-p ui) t
           (ui-raw-mode-p ui) t
           (ui-width ui) 80
           (ui-height ui) 24)
     (clear-pending-input)
-    (queue-test-text (concatenate 'string (string #\Escape) "[C" (string #\Return)))
+    (queue-test-text (concatenate 'string (string #\Escape) "[A" (string #\Return)))
     (unwind-protect
         (check-equal t (ui-run-confirm-modal ui "Allow?")
-                     "horizontal options switch with Left/Right")
+                     "confirm popup switches with Up")
+      (clear-pending-input))
+    (clear-pending-input)
+    (queue-test-text (concatenate 'string (string #\Escape) "[B" (string #\Return)))
+    (unwind-protect
+        (check-equal t (ui-run-confirm-modal ui "Allow?")
+                     "confirm popup switches with Down")
       (clear-pending-input))
     (clear-pending-input)
     (queue-input-char #\Return)

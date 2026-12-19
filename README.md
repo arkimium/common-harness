@@ -354,7 +354,7 @@ created if absent. Example:
 ```json
 {
   "provider": "deepseek",
-  "identity": { "user": "Celin", "assistant": "Nova" },
+  "identity": { "user": "User", "assistant": "Assistant" },
   "agent": {
     "name": "expert",
     "thinking": "high",
@@ -454,10 +454,11 @@ Common commands: `/help`, `/login`, `/logout`, `/provider`, `/model`,
 `/restart`, `/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell
 command, `@TEXT` sends text literally, `//text` sends a literal leading slash.
 Slash and option completion is live: Enter/Tab applies completions, the
-highlighted item is marked with `▸`, and Tab cycles matches. Vertical option
-popups (model/thinking/speed/settings) navigate with Up/Down or PgUp/PgDn;
-horizontal popups (permission confirmation) switch with Left/Right. The
-conversation scrolls with the mouse wheel, PgUp/PgDn, or Ctrl+Up/Down. Run
+highlighted item is marked with `▸`, and Tab cycles matches. Option and
+confirmation popups (model/thinking/speed/settings/update) navigate with
+Up/Down or PgUp/PgDn. Slash commands run locally and are not gated by the
+model tool permission mode. The conversation scrolls with the mouse wheel,
+PgUp/PgDn, or Ctrl+Up/Down. Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,
 `--skills-dir`, `--prompt`, `--no-color`, `--resume-file`, `--version`).
