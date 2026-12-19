@@ -642,6 +642,21 @@ SECRET_SKILL_TOKEN
   (ok (stringp (operating-system-name)) "operating system detected")
   (ok (uiop:directory-exists-p (runtime-temporary-directory))
       "runtime temporary directory resolves to an existing directory")
+  (let ((body-path nil))
+    (with-request-body-file (:pathname path
+                             :stream stream
+                             :prefix "common-harness-unit-body-"
+                             :type "json")
+      (setf body-path path)
+      (write-string "{\"ok\":true}" stream)
+      (finish-output stream)
+      (close stream)
+      (ok (probe-file path)
+          "request body temp file is created")
+      (check-equal "{\"ok\":true}" (uiop:read-file-string path)
+                   "request body temp file contains payload"))
+    (ok (not (probe-file body-path))
+        "request body temp file is removed"))
   (check-equal "windows" (normalize-operating-system-name :win)
                "win OS alias normalizes to windows")
   (check-equal "windows" (normalize-operating-system-name :win32)

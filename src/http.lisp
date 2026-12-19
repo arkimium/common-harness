@@ -25,6 +25,46 @@
 (defun curl-program ()
   (executable-program "curl" "curl"))
 
+(defun temporary-file-pathname (prefix type)
+  "Return a unique request temp file path resolved at runtime."
+  (let* ((name (format nil "~A~D-~D.~A"
+                       (or prefix "common-harness-")
+                       (get-universal-time)
+                       (random 1000000000)
+                       (or type "tmp")))
+         (bases (list (runtime-temporary-directory)
+                      (merge-pathnames ".common-harness-tmp/"
+                                       (uiop:getcwd))))
+         (last-error nil))
+    (loop for base in bases
+          for path = (merge-pathnames name base)
+          do (handler-case
+                 (progn
+                   (ensure-directories-exist path)
+                   (return-from temporary-file-pathname path))
+               (error (condition)
+                 (setf last-error condition))))
+    (error last-error)))
+
+(defmacro with-request-body-file ((&key pathname stream prefix type)
+                                  &body body)
+  "Bind PATHNAME and STREAM to a private runtime temp file for BODY."
+  (let ((path-variable (gensym "PATH"))
+        (stream-variable (gensym "STREAM")))
+    `(let* ((,path-variable (temporary-file-pathname ,prefix ,type))
+            (,pathname ,path-variable)
+            (,stream (open ,path-variable
+                           :direction :output
+                           :if-exists :supersede
+                           :if-does-not-exist :create
+                           :external-format :utf-8)))
+       (unwind-protect
+            (progn
+              (protect-file ,path-variable)
+              ,@body)
+         (ignore-errors (close ,stream))
+         (ignore-errors (delete-file ,path-variable))))))
+
 (defun error-object-message (value)
   (when (hash-table-p value)
     (let ((error (jget value "error")))
@@ -353,10 +393,10 @@ return the decoded JSON response."
 (defun post-json-to-file (url body headers destination &key (idle-timeout 120))
   "POST JSON BODY and write the binary response to DESTINATION."
   (ensure-parent-directories destination)
-  (uiop:with-temporary-file (:pathname body-path
-                             :stream body-stream
-                             :prefix "common-harness-body-"
-                             :type "json")
+  (with-request-body-file (:pathname body-path
+                           :stream body-stream
+                           :prefix "common-harness-body-"
+                           :type "json")
     (protect-file body-path)
     (write-string body body-stream)
     (finish-output body-stream)
@@ -450,10 +490,10 @@ return the decoded JSON response."
 (defun post-json-stream (url body headers on-data &key (idle-timeout 120))
   "POST JSON and call ON-DATA with each decoded SSE JSON value. Curl's body
 file and config stdin keep the API key and prompt out of the process list."
-  (uiop:with-temporary-file (:pathname body-path
-                        :stream body-stream
-                        :prefix "common-harness-body-"
-                        :type "json")
+  (with-request-body-file (:pathname body-path
+                          :stream body-stream
+                          :prefix "common-harness-body-"
+                          :type "json")
     (protect-file body-path)
     (write-string body body-stream)
     (finish-output body-stream)
