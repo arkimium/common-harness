@@ -1,6 +1,6 @@
 # Common Harness
 
-**Common Harness v0.0.4-patch4 - NASCENSE-3** is a coding-agent harness written in
+**Common Harness v0.0.4-patch5 - NASCENSE-3** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, skills, sessions,
@@ -37,6 +37,13 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.4-patch5 (NASCENSE-3)
+
+- Windows temp directory now defaults to `~/AppData/Local/Temp/` under the
+  user's home directory; set `COMMON_HARNESS_TEMP_DIR` to override it.
+- HTTP request-body and update temp files use the runtime home-temp default
+  without falling back to the current working directory for HTTP bodies.
 
 ### What's new in v0.0.4-patch4 (NASCENSE-3)
 
@@ -116,7 +123,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.4-patch4 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.4-patch5 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -126,7 +133,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.4-patch4 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.4-patch5 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -171,7 +178,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.4-patch4 - NASCENSE-3
+./dist/cm --version           # Common Harness v0.0.4-patch5 - NASCENSE-3
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...

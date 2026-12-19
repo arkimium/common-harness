@@ -44,7 +44,7 @@ Environment:
 
 Examples:
   irm https://arkimium.github.io/common-harness/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.4-patch4
+  & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.4-patch5
 "@
     exit 0
 }

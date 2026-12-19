@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.4-patch4")
-(defparameter +release-name+ "Common Harness v0.0.4-patch4 - NASCENSE-3")
-(defparameter *user-agent* "common-harness/0.0.4-patch4")
+(defparameter +version+ "0.0.4-patch5")
+(defparameter +release-name+ "Common Harness v0.0.4-patch5 - NASCENSE-3")
+(defparameter *user-agent* "common-harness/0.0.4-patch5")
 
 ;;;; Provider catalog
 
