@@ -160,7 +160,8 @@
   current-dialog-index
   history
   restart-requested-p
-  restart-file)
+  restart-file
+  always-allowed)
 
 (defun runtime-display-cost (runtime)
   (let ((tokens (+ (or (runtime-total-input-tokens runtime) 0)
@@ -445,7 +446,8 @@
       (ui-warning (runtime-ui runtime) "~A" warning))
     skills))
 
-(defun send-user-message (runtime text &key confirm-fn)
+(defun send-user-message (runtime text &key confirm-fn session-allowed-fn
+                                             on-always-allow)
   (let* ((ui (runtime-ui runtime))
          (settings (runtime-settings runtime))
          (previous-messages (runtime-messages runtime)))
@@ -465,6 +467,8 @@
                                  (runtime-skills runtime)
                                  ui
                                  :confirm-fn confirm-fn
+                                 :session-allowed-fn session-allowed-fn
+                                 :on-always-allow on-always-allow
                                  :on-usage (lambda (usage turn)
                                              (declare (ignore turn))
                                              (record-usage runtime usage)))
@@ -477,6 +481,10 @@
                      (ui-warning ui "Could not auto-save session ~A: ~A"
                                  (runtime-session-name runtime) condition))))
                (refresh-ui-status runtime)
+               (when (and (stringp last-text)
+                          (string= (agent-profile-name (settings-agent settings))
+                                   "planner"))
+                 (ui-info ui "If you need to execute this plan, switch to the expert agent (/switch expert or Shift+Tab)."))
                last-text)
            (harness-interrupted (condition)
              (setf (runtime-messages runtime) previous-messages)
@@ -491,7 +499,21 @@
        runtime text
        :confirm-fn (when (runtime-interactive-p runtime)
                      (lambda (prompt)
-                       (ui-confirm (runtime-ui runtime) prompt))))
+                       (ui-confirm (runtime-ui runtime) prompt
+                                   :title "Permissions Required"
+                                   :dock t
+                                   :return-always t)))
+       :session-allowed-fn
+       (when (runtime-interactive-p runtime)
+         (lambda (tool-name)
+           (member tool-name (runtime-always-allowed runtime)
+                   :test #'string=)))
+       :on-always-allow
+       (when (runtime-interactive-p runtime)
+         (lambda (tool-name)
+           (setf (runtime-always-allowed runtime)
+                 (adjoin tool-name (runtime-always-allowed runtime)
+                         :test #'string=)))))
     (harness-interrupted ()
       (ui-warning (runtime-ui runtime) "Interrupted.")
       nil)
@@ -756,8 +778,8 @@
                  "compression" "context_compression" "compression_mode"
                  "notices" "warnings" "hide_thinking" "http_idle_timeout"
                  "session_sharing" "transport" "steering_mode" "follow_up_mode"
-                 "terminal_progress" "prompt_history" "fast_mode"
-                 "ultrafast_mode")
+                 "terminal_progress" "prompt_history" "compute_speed"
+                 "speed" "fast_mode" "ultrafast_mode")
                :test #'string=)
        (let ((result (set-settings-option settings key value)))
          (cond
@@ -783,6 +805,11 @@
               (format nil "Prompt history: ~A (loaded ~D entries)"
                       (settings-option-display settings key)
                       (length history))))
+           ((member key '("compute_speed" "speed") :test #'string=)
+            (refresh-system-prompt runtime)
+            (refresh-ui-status runtime)
+            (format nil "Compute speed: ~A"
+                    (settings-speed-label settings)))
            ((member key '("fast_mode" "ultrafast_mode") :test #'string=)
             (refresh-system-prompt runtime)
             (refresh-ui-status runtime)
@@ -796,15 +823,15 @@
                     (settings-option-display settings key))))))
       (t
        (error 'common-harness-error
-              :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, currency, dialog_style, auto_compaction, compression, compression_threshold, compression_keep_turns, compression_max_tokens, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history, fast_mode, ultrafast_mode."
+              :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, compute_speed, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, currency, dialog_style, auto_compaction, compression, compression_threshold, compression_keep_turns, compression_max_tokens, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history."
                                key-text))))))
 
 (defun recompute-ui-after-settings (runtime key)
   (let ((settings (runtime-settings runtime))
         (ui (runtime-ui runtime)))
-    (when (member key '("agent" "thinking" "fast_mode" "ultrafast_mode"
-                        "permission_mode" "permissions" "identity.user"
-                        "identity.assistant")
+    (when (member key '("agent" "thinking" "compute_speed" "speed"
+                        "fast_mode" "ultrafast_mode" "permission_mode"
+                        "permissions" "identity.user" "identity.assistant")
                   :test #'string=)
       (refresh-system-prompt runtime))
     (when (member key '("color" "theme") :test #'string=)
@@ -820,6 +847,8 @@
       ((string= key "model") (or (settings-model settings) ""))
       ((string= key "agent") (agent-profile-name (settings-agent settings)))
       ((string= key "thinking") (settings-thinking settings))
+      ((member key '("compute_speed" "speed") :test #'string=)
+       (settings-speed-label settings))
       ((string= key "context_length") (format nil "~D" (settings-context-length settings)))
       ((string= key "permissions") (settings-permissions settings))
       ((string= key "permission_mode") (settings-permissions settings))
@@ -834,11 +863,130 @@
       ((string= key "color") (if (settings-color settings) "on" "off"))
       (t (settings-option-display settings key)))))
 
+(defun settings-choose-provider-action (runtime)
+  "Pick a provider and its model index, changing settings only after
+confirmation so the displayed model/provider remain stable until confirmed."
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime))
+         (names (settings-provider-names settings))
+         (current (settings-provider-name settings))
+         (initial (or (position current names :test #'string=) 0))
+         (chosen (ui-choose-list
+                  ui "Select provider"
+                  "Choose a provider. Model selection follows after confirmation."
+                  names :initial initial)))
+    (when (and chosen (plusp (length names)))
+      (let* ((name (nth chosen names))
+             (provider (lookup-provider (settings-providers settings) name)))
+        (unless (string= name current)
+          (when (ui-confirm
+                 ui
+                 (format nil "Switch provider from ~A to ~A? The displayed model stays unchanged until you confirm a model."
+                         current name)
+                 :title "Confirm provider change")
+            (let ((models
+                    (handler-case
+                        (refresh-provider-models
+                         provider
+                         :idle-timeout (settings-http-idle-timeout settings))
+                      (error (condition)
+                        (ui-warning ui "Could not list models for ~A: ~A"
+                                    (provider-label provider)
+                                    (if (typep condition 'common-harness-error)
+                                        (common-harness-error-message condition)
+                                        condition))
+                        :failed))))
+              (cond
+                ((and (listp models) models)
+                 (let* ((old-model (settings-model settings))
+                        (model-initial
+                          (or (position old-model models :test #'string=) 0))
+                        (selected (ui-choose-list
+                                   ui "Select model index"
+                                   (format nil "Choose a model for ~A." name)
+                                   models :initial model-initial)))
+                   (when selected
+                     (let ((model (nth selected models)))
+                       (select-settings-provider settings name)
+                       (select-settings-model settings model)
+                       (refresh-system-prompt runtime)
+                       (refresh-ui-status runtime)
+                       (ui-info ui "Provider: ~A · model: ~A" name model)))))
+                ((eq models :failed)
+                 (when (ui-confirm
+                        ui
+                        (format nil "Keep model ~A and switch provider to ~A anyway?"
+                                (or (settings-model settings) "(none)") name)
+                        :title "Confirm provider change")
+                   (select-settings-provider settings name :keep-model t)
+                   (refresh-system-prompt runtime)
+                   (refresh-ui-status runtime)
+                   (ui-info ui "Provider: ~A · model: ~A"
+                            name (or (settings-model settings) "(none)"))))
+                (t
+                 (when (ui-confirm
+                        ui
+                        (format nil "No models returned by ~A. Switch provider and keep model ~A?"
+                                name (or (settings-model settings) "(none)"))
+                        :title "Confirm provider change")
+                   (select-settings-provider settings name :keep-model t)
+                   (refresh-system-prompt runtime)
+                   (refresh-ui-status runtime)
+                   (ui-info ui "Provider: ~A · model: ~A"
+                            name (or (settings-model settings) "(none)"))))))))))))
+
+(defun settings-choose-model-action (runtime)
+  "Fetch the provider model index and let the user choose a model, applying it
+only after confirmation."
+  (let* ((ui (runtime-ui runtime))
+         (settings (runtime-settings runtime))
+         (provider (settings-provider settings))
+         (label (provider-label provider))
+         (current (settings-model settings))
+         (models (handler-case
+                     (refresh-provider-models
+                      provider
+                      :idle-timeout (settings-http-idle-timeout settings))
+                   (error (condition)
+                     (ui-warning ui "Could not list models for ~A: ~A"
+                                 label
+                                 (if (typep condition 'common-harness-error)
+                                     (common-harness-error-message condition)
+                                     condition))
+                     :failed))))
+    (cond
+      ((eq models :failed) nil)
+      ((null models)
+       (ui-warning ui "No models returned by ~A; keeping ~A."
+                   label (or current "(none)")))
+      (t
+       (let* ((initial (or (position current models :test #'string=) 0))
+              (chosen (ui-choose-list
+                       ui "Select model index"
+                       (format nil "Choose a model for ~A (current: ~A)."
+                               label (or current "(none)"))
+                       models :initial initial)))
+         (when chosen
+           (let ((model (nth chosen models)))
+             (if (string= model (or current ""))
+                 (ui-info ui "Keeping model ~A." model)
+                 (when (ui-confirm
+                        ui
+                        (format nil "Change model from ~A to ~A?"
+                                (or current "(none)") model)
+                        :title "Confirm model change")
+                   (select-settings-model settings model)
+                   (setf (ui-settings ui) settings)
+                   (refresh-system-prompt runtime)
+                   (refresh-ui-status runtime)
+                   (ui-info ui "Selected model ~A." model))))))))))
+
 (defun runtime-setting-specs (runtime)
   (let ((settings (runtime-settings runtime)))
-    (labels ((spec (key label kind description &key options)
+    (labels ((spec (key label kind description &key options action)
                (list :key key :label label :kind kind
                      :description description :options options
+                     :action action
                      :getter (lambda () (setting-display-value runtime key))
                      :setter (lambda (value)
                                (apply-setting-value runtime key (format nil "~A" value))))))
@@ -851,9 +999,12 @@
        (spec "dialog_style" "Dialog style" :choice
              "Dialog box style; theme uses the active theme's style."
              :options *dialog-style-names*)
-       (spec "provider" "Provider" :choice "Active model provider."
-             :options (settings-provider-names settings))
-       (spec "model" "Model" :string "Active model id.")
+       (spec "provider" "Provider" :action
+             "Active model provider. Choose a provider, then confirm its model index."
+             :action (lambda () (settings-choose-provider-action runtime)))
+       (spec "model" "Model" :action
+             "Active model id. Fetch the provider model index and choose from it."
+             :action (lambda () (settings-choose-model-action runtime)))
        (spec "agent" "Agent" :choice "Built-in or custom agent profile."
              :options (agent-name-list (settings-agents settings)))
        (spec "thinking" "Thinking" :choice "Thinking effort level."
@@ -894,10 +1045,9 @@
              "Report progress to the terminal and status bar while working.")
        (spec "prompt_history" "Prompt history" :boolean
              "Persist and recall submitted prompts with Up/Down.")
-       (spec "fast_mode" "Fast mode" :boolean
-             "Concise, low-preamble behavior.")
-       (spec "ultrafast_mode" "Ultrafast mode" :boolean
-             "Minimal deliberation and shortest useful replies.")
+       (spec "compute_speed" "Compute speed" :choice
+             "Standard, fast, or ultrafast compute speed."
+             :options '("standard" "fast" "ultrafast"))
        (spec "max_steps" "Max steps" :integer "Maximum model steps per turn.")
        (spec "max_tokens" "Max tokens" :integer "Maximum output tokens per request.")
        (spec "temperature" "Temperature" :string "Sampling temperature or unset.")
@@ -1685,7 +1835,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                            (length (runtime-messages runtime))
                            (uiop:native-namestring (settings-sessions-dir settings))))
                  ((string= sub "new")
-                  (setf (runtime-messages runtime) nil)
+                  (setf (runtime-messages runtime) nil
+                        (runtime-always-allowed runtime) nil)
                   (reset-runtime-usage runtime)
                   (if (string-empty-p rest)
                       (progn
@@ -1712,7 +1863,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                     (error 'common-harness-error :message "Use /session load NAME."))
                   (let ((loaded (load-session settings rest)))
                     (setf (runtime-messages runtime) (loaded-session-messages loaded)
-                          (runtime-session-name runtime) (loaded-session-name loaded))
+                          (runtime-session-name runtime) (loaded-session-name loaded)
+                          (runtime-always-allowed runtime) nil)
                     (reset-runtime-usage runtime)
                     (sync-current-dialog runtime)
                     (refresh-system-prompt runtime)
@@ -1778,7 +1930,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                    (append dialogs (list (new-dialog name)))
                    (runtime-current-dialog-index runtime) index
                    (runtime-messages runtime) nil
-                   (runtime-session-name runtime) nil)
+                   (runtime-session-name runtime) nil
+                   (runtime-always-allowed runtime) nil)
              (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
              (refresh-ui-status runtime)
@@ -1789,7 +1942,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            nil)
           ((string= command "clean")
            (setf (runtime-messages runtime) nil
-                 (runtime-session-name runtime) nil)
+                 (runtime-session-name runtime) nil
+                 (runtime-always-allowed runtime) nil)
            (reset-runtime-usage runtime)
            (sync-current-dialog runtime)
            (reset-dialog-view runtime)
@@ -1798,11 +1952,12 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            nil)
           ((string= command "clear")
            (let ((removed (clear-all-session-files settings)))
-             (setf (runtime-dialogs runtime) (list (new-dialog "dialog 1"))
-                   (runtime-current-dialog-index runtime) 0
-                   (runtime-messages runtime) nil
-                   (runtime-session-name runtime) nil)
-             (reset-runtime-usage runtime)
+            (setf (runtime-dialogs runtime) (list (new-dialog "dialog 1"))
+                  (runtime-current-dialog-index runtime) 0
+                  (runtime-messages runtime) nil
+                  (runtime-session-name runtime) nil
+                  (runtime-always-allowed runtime) nil)
+            (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
              (refresh-ui-status runtime)
              (ui-info ui "Cleared all dialogs (~D saved session file~:P removed)."
@@ -1901,12 +2056,19 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
       (setf retry *retry-requested*)
       (ui-set-busy ui nil))
     (refresh-ui-status runtime)
+    (ui-start-environment-probe ui :force t)
     (values result retry)))
 
 (defun run-interactive (runtime)
   (let ((ui (runtime-ui runtime)))
     (setf (runtime-interactive-p runtime) t)
     (ui-enter-fullscreen ui)
+    (setf (ui-agent-change-fn ui)
+          (lambda (agent)
+            (refresh-system-prompt runtime)
+            (refresh-ui-status runtime)
+            (ui-info ui "Switched agent to ~A." (agent-profile-name agent))))
+    (ui-start-environment-probe ui :force t :refresh-versions t)
     (ui-set-title-state ui :idle)
     (let ((exit-code
             (unwind-protect

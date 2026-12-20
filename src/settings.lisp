@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.5")
-(defparameter +release-name+ "Common Harness v0.0.5 - TALOS")
-(defparameter *user-agent* "common-harness/0.0.5")
+(defparameter +version+ "0.0.5-patch1")
+(defparameter +release-name+ "Common Harness v0.0.5-patch1 - TALOS")
+(defparameter *user-agent* "common-harness/0.0.5-patch1")
 
 ;;;; Provider catalog
 
@@ -794,6 +794,7 @@
         "permission_mode" "ask"
         "permissions" "ask"
         "prompt_history" t
+        "compute_speed" "standard"
         "fast_mode" :false
         "ultrafast_mode" :false
         "tools" (jobj "timeout_seconds" 120
@@ -1076,6 +1077,13 @@
       (t
        (error 'settings-error :message (format nil "~A must be a string." key))))))
 
+(defun normalize-speed (value)
+  (let ((normalized (string-downcase (trim-string (or value "")))))
+    (unless (member normalized '("standard" "fast" "ultrafast") :test #'string=)
+      (error 'settings-error
+             :message (format nil "Compute speed must be standard, fast, or ultrafast (got ~S)." value)))
+    normalized))
+
 (defun resolve-skills-dirs (raw cli-dirs managed-skills-dir)
   (let* ((configured (jget raw "skills_dirs" :common-harness-missing))
          (base
@@ -1277,10 +1285,20 @@
                        (raw-boolean-option raw "terminal_progress" t "terminal_progress"))
                      (prompt-history
                        (raw-boolean-option raw "prompt_history" t "prompt_history"))
+                     (configured-speed
+                       (let ((value (jget raw "compute_speed" :common-harness-missing)))
+                         (if (or (eq value :common-harness-missing)
+                                 (eq value :null))
+                             nil
+                             (normalize-speed value))))
                      (fast-mode
-                       (raw-boolean-option raw "fast_mode" nil "fast_mode"))
+                       (if configured-speed
+                           (not (string= configured-speed "standard"))
+                           (raw-boolean-option raw "fast_mode" nil "fast_mode")))
                      (ultrafast-mode
-                       (raw-boolean-option raw "ultrafast_mode" nil "ultrafast_mode")))
+                       (if configured-speed
+                           (string= configured-speed "ultrafast")
+                           (raw-boolean-option raw "ultrafast_mode" nil "ultrafast_mode"))))
                 (maphash (lambda (name provider-object)
                            (let ((key (credential-store-get credentials name)))
                              (when (and key (not (string-empty-p key)))
@@ -1376,16 +1394,17 @@
                               name (settings-provider-names settings))))
     provider))
 
-(defun select-settings-provider (settings name)
+(defun select-settings-provider (settings name &key keep-model)
   (let* ((provider (require-provider settings name))
          (raw (settings-raw settings)))
     (setf (settings-provider settings) provider)
     (setf (settings-provider-name settings) (provider-name provider))
-    (setf (settings-model settings) (provider-default-model provider))
+    (unless keep-model
+      (setf (settings-model settings) (provider-default-model provider))
+      (if (provider-default-model provider)
+          (setf (gethash "model" raw) (provider-default-model provider))
+          (remhash "model" raw)))
     (setf (gethash "provider" raw) (provider-name provider))
-    (if (provider-default-model provider)
-        (setf (gethash "model" raw) (provider-default-model provider))
-        (remhash "model" raw))
     (persist-settings settings)
     provider))
 
@@ -1456,22 +1475,16 @@
     ((settings-fast-mode settings) "fast")
     (t "standard")))
 
-(defun normalize-speed (value)
-  (let ((normalized (string-downcase (trim-string (or value "")))))
-    (unless (member normalized '("standard" "fast" "ultrafast") :test #'string=)
-      (error 'settings-error
-             :message (format nil "Compute speed must be standard, fast, or ultrafast (got ~S)." value)))
-    normalized))
-
 (defun set-settings-speed (settings speed)
-  "Set compute speed (standard, fast, ultrafast) and persist fast/ultrafast flags."
+  "Set compute speed (standard, fast, ultrafast) and persist compatibility flags."
   (let ((normalized (normalize-speed speed))
         (raw (settings-raw settings)))
     (setf (settings-fast-mode settings)
           (not (string= normalized "standard"))
           (settings-ultrafast-mode settings)
           (string= normalized "ultrafast"))
-    (setf (gethash "fast_mode" raw) (boolean-raw-value (settings-fast-mode settings))
+    (setf (gethash "compute_speed" raw) normalized
+          (gethash "fast_mode" raw) (boolean-raw-value (settings-fast-mode settings))
           (gethash "ultrafast_mode" raw) (boolean-raw-value (settings-ultrafast-mode settings)))
     (persist-settings settings)
     normalized))
@@ -1542,6 +1555,10 @@ Returns the normalized value."
                       settings (format nil "~A" value))))
            (persist "permission_mode" mode)
            mode))
+        ((member normalized-key
+                 '("compute_speed" "speed")
+                 :test #'string=)
+         (set-settings-speed settings (format nil "~A" value)))
         ((string= normalized-key "color")
          (let ((enabled (parse-setting-boolean value)))
            (set-settings-color settings enabled)
@@ -1594,11 +1611,14 @@ Returns the normalized value."
               (setf (settings-terminal-progress settings) enabled))
              ((string= normalized-key "prompt_history")
               (setf (settings-prompt-history settings) enabled))
-             ((string= normalized-key "fast_mode")
+              ((string= normalized-key "fast_mode")
               (setf (settings-fast-mode settings) enabled))
              ((string= normalized-key "ultrafast_mode")
               (setf (settings-ultrafast-mode settings) enabled)))
            (persist normalized-key (boolean-raw-value enabled))
+           (when (member normalized-key '("fast_mode" "ultrafast_mode")
+                         :test #'string=)
+             (persist "compute_speed" (settings-speed-label settings)))
            enabled))
         (t
          (error 'settings-error
@@ -1636,6 +1656,8 @@ Returns the normalized value."
       ((string= normalized-key "terminal_progress") (settings-terminal-progress settings))
       ((string= normalized-key "permission_mode") (settings-permissions settings))
       ((string= normalized-key "prompt_history") (settings-prompt-history settings))
+      ((member normalized-key '("compute_speed" "speed") :test #'string=)
+       (settings-speed-label settings))
       ((string= normalized-key "fast_mode") (settings-fast-mode settings))
       ((string= normalized-key "ultrafast_mode") (settings-ultrafast-mode settings))
       (t (error 'settings-error
@@ -1757,7 +1779,7 @@ Returns the normalized value."
           (settings-thinking settings)))
 
 (defun settings-description (settings)
-  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%currency: ~A~%dialog_style: ~A~%auto_compaction: ~:[off~;on~]~%compression: ~A~%compression_threshold: ~D%~%compression_keep_turns: ~D~%compression_max_tokens: ~D~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%fast_mode: ~:[off~;on~]~%ultrafast_mode: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
+  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%compute_speed: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%currency: ~A~%dialog_style: ~A~%auto_compaction: ~:[off~;on~]~%compression: ~A~%compression_threshold: ~D%~%compression_keep_turns: ~D~%compression_max_tokens: ~D~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
           (settings-workspace-line)
           (settings-model-line settings)
           (settings-identity-user settings)
@@ -1767,6 +1789,7 @@ Returns the normalized value."
           (agent-profile-name (settings-agent settings))
           (agent-profile-description (settings-agent settings))
           (settings-thinking settings)
+          (settings-speed-label settings)
           (settings-context-length settings)
           (settings-permissions settings)
           (settings-theme settings)
@@ -1787,8 +1810,6 @@ Returns the normalized value."
           (settings-follow-up-mode settings)
           (settings-terminal-progress settings)
           (settings-prompt-history settings)
-          (settings-fast-mode settings)
-          (settings-ultrafast-mode settings)
           (uiop:native-namestring (settings-path settings))
           (uiop:native-namestring (settings-credentials-path settings))
           (uiop:native-namestring (settings-sessions-dir settings))

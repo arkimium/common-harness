@@ -789,15 +789,57 @@ thread so timeouts also work on macOS and Windows."
 
 ;;;; skill
 
-(defun tool-skill (arguments context)
-  (let* ((name (string-argument arguments "name"))
-         (skill (find-skill (tool-context-skills context) name)))
-    (unless skill
-      (let ((names (mapcar #'skill-name (tool-context-skills context))))
-        (error 'tool-error
-               :message (format nil "Unknown skill ~S. Available skills: ~{~A~^, ~}."
-                                name (or names '("none"))))))
-    (values (skill-tool-result skill) t)))
+ (defun tool-skill (arguments context)
+   (let* ((name (string-argument arguments "name"))
+          (skill (find-skill (tool-context-skills context) name)))
+     (unless skill
+       (let ((names (mapcar #'skill-name (tool-context-skills context))))
+         (error 'tool-error
+                :message (format nil "Unknown skill ~S. Available skills: ~{~A~^, ~}."
+                                 name (or names '("none"))))))
+     (values (skill-tool-result skill) t)))
+
+;;;; ask_user
+
+(defun tool-ask-user (arguments context)
+  (let* ((question (string-argument arguments "question"))
+         (raw-options (gethash "options" arguments))
+         (options
+           (cond
+             ((or (null raw-options) (eq raw-options :null))
+              nil)
+             ((vectorp raw-options)
+              (loop for item across raw-options
+                    do (unless (and (stringp item)
+                                    (not (string-empty-p item)))
+                         (error 'tool-error
+                                :message "argument \"options\" entries must be non-empty strings."))
+                    collect item))
+             (t
+              (error 'tool-error
+                     :message "argument \"options\" must be an array of strings."))))
+         (allow-custom (boolean-argument arguments "allow_custom" t))
+         (secret (boolean-argument arguments "secret" nil))
+         (ui (tool-context-ui context)))
+    (cond
+      ((null ui)
+       (error 'tool-error :message "ask_user requires an interactive UI."))
+      ((and (ui-fullscreen-p ui) (ui-raw-mode-p ui))
+       (let ((answer (ui-ask-user ui question
+                                  :options options
+                                  :allow-custom allow-custom
+                                  :secret secret)))
+         (if (stringp answer)
+             (values answer t)
+             (values "User cancelled the question." nil))))
+      ((interactive-stream-p *standard-input*)
+       (let ((line (ui-read-line ui :prompt (format nil "~A: " question))))
+         (if (or (null line) (eq line :eof))
+             (values "User cancelled the question." nil)
+             (values line t))))
+      (t
+       (error 'tool-error
+              :message "ask_user requires an interactive terminal.")))))
 
 ;;;; Search and fetch
 
@@ -1701,6 +1743,22 @@ thread so timeouts also work on macOS and Windows."
                         "description" "Skill name from the available-skills list."))
      '("name"))
     :handler #'tool-skill)
+   (make-tool
+    :name "ask_user"
+    :description "Ask the user a question and wait for their answer. Provide options for decisions; the user selects with Up/Down and may write their own answer. Set secret true for passwords or other hidden input."
+    :parameters
+    (object-schema
+     (jobj "question" (jobj "type" "string"
+                            "description" "Question shown to the user.")
+           "options" (jobj "type" "array"
+                           "description" "Optional selectable choices."
+                           "items" (jobj "type" "string"))
+           "allow_custom" (jobj "type" "boolean"
+                                "description" "Allow writing a custom answer (default true).")
+           "secret" (jobj "type" "boolean"
+                          "description" "Mask typed input for passwords (default false)."))
+     '("question"))
+    :handler #'tool-ask-user)
    (make-tool
     :name "web_search"
     :capability :search

@@ -21,8 +21,9 @@
     :name "planner"
     :description "Read-only planning agent that turns requests into executable plans."
     :prompt "You are the planner agent. Investigate the codebase with read-only tools, then produce a concrete, ordered implementation plan with file references, risks, edge cases, and verification steps. First call update_plan to write the markdown plan and TODO list, then report it to the user. Do not edit project files or run mutating commands. If the request is underspecified, state the assumptions you would confirm before implementation."
-    :tools '("read_file" "glob" "grep" "skill" "update_plan" "web_search"
-             "web_fetch" "parse_file" "ocr_image" "transcribe_audio"))
+    :tools '("read_file" "glob" "grep" "skill" "update_plan" "ask_user"
+             "web_search" "web_fetch" "parse_file" "ocr_image"
+             "transcribe_audio"))
    (make-agent-profile
     :name "general"
     :description "General-purpose agent with broad tool access."
@@ -32,8 +33,8 @@
     :name "explorer"
     :description "Read-only codebase explorer for locating and summarizing code."
     :prompt "You are the explorer agent. Search and read the codebase without modifying it. Return a concise map of the relevant files, symbols, and control flow with file:line references, plus any open questions or risks. Do not edit files or run mutating commands."
-    :tools '("read_file" "glob" "grep" "skill" "web_search" "web_fetch"
-             "parse_file" "ocr_image" "transcribe_audio"))
+    :tools '("read_file" "glob" "grep" "skill" "ask_user" "web_search"
+             "web_fetch" "parse_file" "ocr_image" "transcribe_audio"))
    (make-agent-profile
     :name "toolmaker"
     :description "Agent for building, repairing, and testing tools and scripts."
@@ -43,8 +44,8 @@
     :name "teacher"
     :description "Teaching agent that explains code and concepts without editing."
     :prompt "You are the teacher agent. Explain concepts and code clearly, grounded in the user's project, with short examples and checks for understanding. Do not modify files or run mutating commands. Ask for the user's context when the explanation depends on intent, and point to exact file:line references."
-    :tools '("read_file" "glob" "grep" "skill" "web_search" "web_fetch"
-             "parse_file" "ocr_image" "transcribe_audio"))))
+    :tools '("read_file" "glob" "grep" "skill" "ask_user" "web_search"
+             "web_fetch" "parse_file" "ocr_image" "transcribe_audio"))))
 
 (defun clone-agent-profile (agent)
   (make-agent-profile
@@ -127,8 +128,24 @@
   (when (stringp name)
     (gethash (string-downcase (trim-string name)) agents)))
 
+(defparameter *builtin-agent-order*
+  '("expert" "planner" "general" "explorer" "toolmaker" "teacher")
+  "Display and Shift+Tab order for built-in agents.")
+
 (defun agent-name-list (agents)
   (sort (loop for name being the hash-keys of agents collect name) #'string<))
+
+(defun ordered-agent-names (agents)
+  "Return built-in agents first in catalog order, then custom agents sorted."
+  (let ((builtins '())
+        (customs '()))
+    (dolist (name *builtin-agent-order*)
+      (when (gethash name agents)
+        (push name builtins)))
+    (dolist (name (agent-name-list agents))
+      (unless (member name *builtin-agent-order* :test #'string=)
+        (push name customs)))
+    (append (nreverse builtins) (sort customs #'string<))))
 
 (defun agent-allows-tool-p (agent tool-name)
   (let ((tools (agent-profile-tools agent)))

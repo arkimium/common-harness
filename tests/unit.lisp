@@ -211,8 +211,10 @@
         (ok builtin "built-in skill0 is loaded")
         (check-equal +skill0-body+ (skill-body builtin)
                      "built-in skill0 body matches default greeting")
-        (ok (search "Introduce yourself" +skill0-body+)
-            "skill0 instructs the model to introduce itself")
+        (ok (search "Only when the user explicitly asks who you are" +skill0-body+)
+            "skill0 only introduces itself when asked who it is")
+        (ok (not (search "On the first turn" +skill0-body+))
+            "skill0 no longer introduces itself on the first turn")
         (ok (search "I am Common Harness, an automated AI programming harness built with Common Lisp. How can I help you?"
                     +skill0-body+)
             "skill0 preserves the exact introduction sentence")
@@ -1385,8 +1387,8 @@ SECRET_SKILL_TOKEN
           "thinking content rendered separately")
       (ok (find-if (lambda (line) (search "thinking · Ctrl+E to collapse" line)) lines)
           "thinking block has its own header")
-      (ok (find-if (lambda (line) (search "⚙ bash · echo hi" line)) lines)
-          "tool command rendered separately")
+      (ok (find-if (lambda (line) (search "Executing · echo hi" line)) lines)
+          "tool command rendered as Executing")
       (ok (find-if (lambda (line) (search "answer text" line)) lines)
           "assistant content rendered"))
     (setf (ui-thinking-expanded ui) nil)
@@ -1425,9 +1427,9 @@ SECRET_SKILL_TOKEN
         (ui-render render-ui)
         (let ((output (get-output-stream-string stream)))
           (ok (search (format nil "~C[?25h~C[~D;~DH"
-                              #\Escape #\Escape 9 cursor-column)
+                              #\Escape #\Escape 8 cursor-column)
                       output)
-              "cursor is positioned on the input row (height - 1)"))))
+              "cursor is positioned on the input row (height - 2)"))))
     (let* ((stream (make-string-output-stream))
            (banner-ui (make-ui settings :stream stream)))
       (setf (ui-fullscreen-p banner-ui) t
@@ -1450,7 +1452,7 @@ SECRET_SKILL_TOKEN
                             (not (search "F5" line))))
                      lines)
             "banner help hint has updated wording")
-        (check-equal "/help commands · Tab completes · Ctrl+E expand · quit"
+        (check-equal "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit"
                      (ui-help-hint-line)
                      "help hint text")))
     (let ((scroll-ui (make-ui settings)))
@@ -1759,8 +1761,8 @@ SECRET_SKILL_TOKEN
   (let* ((settings (load-settings :settings-path (merge-pathnames "settings.json" root))))
     (let ((*release-fetcher*
             (lambda ()
-             (list :version "0.0.5" :tag "v0.0.5"
-                   :name "Common Harness v0.0.5 - TALOS"
+              (list :version +version+ :tag (concat "v" +version+)
+                    :name +release-name+
                     :html-url "https://example.test/release"
                     :tarball-url nil :zipball-url nil :assets nil))))
       (let* ((stream (make-string-output-stream))
@@ -1768,8 +1770,9 @@ SECRET_SKILL_TOKEN
         (check-equal :current (update-common-harness ui2)
                      "update reports current version")
         (let ((text (get-output-stream-string stream)))
-         (ok (search "Common Harness v0.0.5 · latest v0.0.5 · up to date"
-                     text)
+          (ok (search (format nil "Common Harness v~A · latest v~A · up to date"
+                              +version+ +version+)
+                      text)
               "update up-to-date message")
           (check-equal 1 (count #\Newline text)
                        "update up-to-date output is one compact line"))))
@@ -1784,7 +1787,8 @@ SECRET_SKILL_TOKEN
                      (update-common-harness ui :check-only t)
                      "update check-only reports available")
         (let ((text (get-output-stream-string stream)))
-         (ok (search "Common Harness v0.0.5 → v0.1.0 · update available — Run /update to install"
+         (ok (search (format nil "Common Harness v~A → v0.1.0 · update available — Run /update to install"
+                             +version+)
                      text)
               "update check-only hint")
           (check-equal 1 (count #\Newline text)
@@ -2304,6 +2308,19 @@ SECRET_SKILL_TOKEN
             (ui-read-line scroll-ui :completion-enabled-p nil)
             (check-equal 3 (ui-scroll-offset scroll-ui)
                          "X10 mouse wheel up scrolls conversation"))
+        (clear-pending-input))
+      (setf (ui-scroll-offset scroll-ui) 0)
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string
+                    (string #\Escape) "[<64;1;1M"
+                    (string #\Escape) "[<64;1;1M"
+                    (string #\Return)))
+      (unwind-protect
+          (progn
+            (ui-read-line scroll-ui :completion-enabled-p nil)
+            (check-equal 6 (ui-scroll-offset scroll-ui)
+                         "adjacent mouse wheel events coalesce"))
         (clear-pending-input)))
     ;; Dialog box style closes every line and pads body rows
     (let* ((box-ui (make-ui settings :stream (make-string-output-stream)))
@@ -2343,7 +2360,7 @@ SECRET_SKILL_TOKEN
       (setf (ui-thinking-expanded tool-ui) nil)
       (let ((lines (ui-tool-entry-lines tool-ui entry 80)))
         (ok (find-if (lambda (line)
-                       (search "Running Command: mkdir workspace" line))
+                       (search "Executing: mkdir workspace" line))
                      lines)
             "running command compact display"))
       (setf (ui-entry-meta entry)
@@ -2354,7 +2371,7 @@ SECRET_SKILL_TOKEN
         (ok (find-if (lambda (line) (search "OK, 0.12s" line)) lines)
             "successful command compact display")
         (ok (find-if (lambda (line)
-                       (search "Running Command: mkdir workspace" line))
+                       (search "Executing: mkdir workspace" line))
                      lines)
             "successful command keeps command text"))
       (setf (ui-entry-meta entry)
@@ -2442,6 +2459,353 @@ SECRET_SKILL_TOKEN
       (check-equal '("extra-skill-path") installed
                    "skills popup loads skill from path"))))
 
+(defun ui-new-feature-tests (root)
+  (format t "~%-- Compute speed, ask_user, settings actions, agents, and info bar --~%")
+  (let* ((settings-path (merge-pathnames "new-feature-settings.json" root))
+         (settings (load-settings :settings-path settings-path))
+         (ui (make-ui settings :stream (make-string-output-stream)))
+         (switched nil))
+    ;; Compute speed option replaces separate fast/ultrafast booleans
+    (let* ((runtime (make-runtime :settings settings :ui ui
+                                  :cli (make-cli :skills-dirs '())
+                                  :system "" :messages nil))
+           (specs (runtime-setting-specs runtime))
+           (speed (find "compute_speed" specs
+                        :key (lambda (spec) (getf spec :key))
+                        :test #'string=)))
+      (ok speed "settings popup exposes compute_speed")
+      (check-equal '("standard" "fast" "ultrafast") (getf speed :options)
+                   "compute_speed lists standard, fast, ultrafast")
+      (ok (null (find "fast_mode" specs
+                      :key (lambda (spec) (getf spec :key))
+                      :test #'string=))
+          "settings popup merges fast_mode into compute_speed")
+      (ok (null (find "ultrafast_mode" specs
+                      :key (lambda (spec) (getf spec :key))
+                      :test #'string=))
+          "settings popup merges ultrafast_mode into compute_speed")
+      (check-equal :action
+                   (getf (find "provider" specs
+                               :key (lambda (spec) (getf spec :key))
+                               :test #'string=)
+                         :kind)
+                   "provider settings row opens a chooser action")
+      (check-equal :action
+                   (getf (find "model" specs
+                               :key (lambda (spec) (getf spec :key))
+                               :test #'string=)
+                         :kind)
+                   "model settings row opens a chooser action"))
+    (let ((items (completion-items-for-input "/settings set compute_speed ")))
+      (ok (find "/settings set compute_speed fast" items
+                :key #'completion-item-value :test #'string=)
+          "compute_speed completion offers fast"))
+    (let* ((path (merge-pathnames "compute-speed-settings.json" root))
+           (speed-settings (load-settings :settings-path path)))
+      (check-equal "fast" (set-settings-option speed-settings "compute_speed" "fast")
+                   "set compute_speed option")
+      (check-equal "fast" (settings-speed-label speed-settings)
+                   "compute_speed updates speed label")
+      (let ((reloaded (load-settings :settings-path path)))
+        (check-equal "fast" (settings-speed-label reloaded)
+                     "compute_speed persisted")
+        (ok (search "compute_speed: fast" (settings-description reloaded))
+            "settings description shows compute_speed")))
+    ;; Role-specific boxes and bright assistant palette
+    (setf (settings-dialog-style settings) "theme"
+          (settings-theme settings) "nascence")
+    (let ((thinking-lines (ui-box-lines ui :thinking "thinking" "deep" 40))
+          (tool-lines (ui-box-lines ui :tool "Executing" "cmd" 40))
+          (assistant-lines (ui-box-lines ui :assistant "Assistant" "answer" 40)))
+      (ok (search "+" (first thinking-lines))
+          "thinking uses ASCII box by default")
+      (ok (search "+" (first tool-lines))
+          "executing uses ASCII box by default")
+      (ok (search "╭" (first assistant-lines))
+          "assistant uses rounded box by default"))
+    (let ((palette (second (assoc "nascence" *theme-palettes* :test #'string=))))
+      (ok (search "1;" (getf palette :assistant))
+          "assistant palette style is bold")
+      (ok (getf palette :background)
+          "theme defines settings background color"))
+    ;; Visual line cache
+    (let ((cache-ui (make-ui settings :stream (make-string-output-stream))))
+      (ui-append-entry cache-ui :user "cache me")
+      (let ((first-lines (ui-visual-lines cache-ui 80)))
+        (ok (eq first-lines (ui-visual-lines cache-ui 80))
+            "visual lines are cached")
+        (ui-append-entry cache-ui :assistant "more")
+        (ok (not (eq first-lines (ui-visual-lines cache-ui 80)))
+            "new entries invalidate visual cache")))
+    ;; Ask-user modal: select options with Up/Down, custom input, secret input
+    (setf (ui-fullscreen-p ui) t
+          (ui-raw-mode-p ui) t
+          (ui-width ui) 80
+          (ui-height ui) 24)
+    (clear-pending-input)
+    (queue-test-text
+     (concatenate 'string (string #\Escape) "[B" (string #\Return)))
+    (unwind-protect
+        (check-equal "reject"
+                     (ui-ask-user ui "Proceed?"
+                                  :options '("approve" "reject"))
+                     "ask_user selects options with Up/Down")
+      (clear-pending-input))
+    (clear-pending-input)
+    (queue-test-text
+     (concatenate 'string (string #\Escape) "[B"
+                  (string #\Escape) "[B" (string #\Return)
+                  "custom" (string #\Return)))
+    (unwind-protect
+        (check-equal "custom"
+                     (ui-ask-user ui "Decision?"
+                                  :options '("yes" "no") :allow-custom t)
+                     "ask_user accepts a custom answer")
+      (clear-pending-input))
+    (clear-pending-input)
+    (queue-test-text (format nil "secretpw~C" #\Return))
+    (unwind-protect
+        (check-equal "secretpw"
+                     (ui-ask-user ui "Password?" :secret t)
+                     "ask_user secret text input")
+      (clear-pending-input))
+    (let ((modal (make-ui-modal :kind :ask :title "Input Required"
+                                :message "Password?" :items nil
+                                :editing-key "answer" :edit-text "hunter2"
+                                :secret t :dock :bottom)))
+      (let ((text (format nil "~{~A~%~}"
+                          (ui-modal-render-lines ui modal 80 24))))
+        (ok (search "*******_" text) "secret ask modal masks input")
+        (ok (not (search "hunter2" text)) "secret ask modal hides plaintext")))
+    (let* ((tool-context (make-tool-context :settings settings :skills nil :ui ui)))
+      (clear-pending-input)
+      (queue-input-char #\Return)
+      (unwind-protect
+          (multiple-value-bind (answer success)
+              (tool-ask-user (jobj "question" "Choose?"
+                                   "options" (jarr "alpha" "beta")
+                                   "allow_custom" :false)
+                             tool-context)
+            (ok (and success (string= answer "alpha"))
+                "ask_user tool returns selected option"))
+        (clear-pending-input)))
+    ;; Bottom-docked modals and always allow
+    (let* ((ask-modal (make-ui-modal :kind :ask :title "Input Required"
+                                     :message "Pick" :items '("a" "b")
+                                     :selected 0 :dock :bottom :allow-custom nil))
+           (rows (loop repeat 10 collect "body row"))
+           (modal-lines (ui-modal-render-lines ui ask-modal 40 10))
+           (overlaid (ui-overlay-lines ui rows modal-lines 40 ask-modal))
+           (start (- 10 (length modal-lines)))
+           (placed (with-output-to-string (out)
+                     (dolist (line (subseq overlaid start))
+                       (write-string (strip-ansi line) out)
+                       (terpri out)))))
+      (ok (and (equal "body row" (strip-ansi (first overlaid)))
+               (search "Pick" placed))
+          "ask modal docks at the bottom"))
+    (let* ((confirm-modal (make-ui-modal
+                           :kind :confirm :title "Permissions Required"
+                           :message "Allow write_file?" :items '("Allow" "Deny")
+                           :selected 1 :dock :bottom :allow-always t))
+           (rows (loop repeat 10 collect "body row"))
+           (modal-lines (ui-modal-render-lines ui confirm-modal 60 10))
+           (overlaid (ui-overlay-lines ui rows modal-lines 60 confirm-modal))
+           (start (- 10 (length modal-lines)))
+           (text (with-output-to-string (out)
+                   (dolist (line overlaid)
+                     (write-string (strip-ansi line) out)
+                     (terpri out)))))
+      (ok (search "Permissions Required" (strip-ansi (nth start overlaid)))
+          "permission modal docks at the bottom")
+      (ok (search "a always allow" text)
+          "permission modal advertises always allow"))
+    (clear-pending-input)
+    (queue-input-char #\a)
+    (unwind-protect
+        (check-equal :always-allow
+                     (ui-run-confirm-modal ui "Allow?" :return-always t :dock t)
+                     "permission modal returns always allow")
+      (clear-pending-input))
+    (set-settings-option settings "permission_mode" "ask")
+    (multiple-value-bind (allowed denial always)
+        (tool-permission-check
+         settings "write_file" "a.txt"
+         (lambda (prompt) (declare (ignore prompt)) nil)
+         :arguments-json "{\"path\":\"a.txt\"}"
+         :session-allowed-fn (lambda (name) (string= name "write_file")))
+      (declare (ignore always))
+      (ok (and allowed (null denial))
+          "session always-allow bypasses permission prompt"))
+    (multiple-value-bind (allowed denial always)
+        (tool-permission-check
+         settings "write_file" "a.txt"
+         (lambda (prompt) (declare (ignore prompt)) :always-allow)
+         :arguments-json "{\"path\":\"a.txt\"}")
+      (ok (and allowed (null denial) always)
+          "always-allow confirmation reports always-allowed"))
+    (let ((runtime (make-runtime :settings settings :ui ui
+                                 :cli (make-cli :skills-dirs '())
+                                 :system "" :messages nil
+                                 :dialogs (list (new-dialog "dialog 1"))
+                                 :current-dialog-index 0)))
+      (setf (runtime-always-allowed runtime) '("write_file"))
+      (handle-command runtime "/new")
+      (ok (null (runtime-always-allowed runtime))
+          "new conversation clears always-allow")
+      (setf (runtime-always-allowed runtime) '("bash"))
+      (handle-command runtime "/clean")
+      (ok (null (runtime-always-allowed runtime))
+          "cleaning conversation clears always-allow"))
+    ;; Settings actions require confirmation before changing model/provider
+    (let* ((fetched '("model-a" "model-b"))
+           (*provider-model-fetcher*
+             (lambda (provider &key idle-timeout)
+               (declare (ignore provider idle-timeout))
+               fetched))
+           (runtime (make-runtime :settings settings :ui ui
+                                  :cli (make-cli :skills-dirs '())
+                                  :system "" :messages nil)))
+      (select-settings-model settings "model-a")
+      (clear-pending-input)
+      (queue-test-text (concatenate 'string (string #\Return) "n"))
+      (unwind-protect
+          (progn
+            (settings-choose-model-action runtime)
+            (check-equal "model-a" (settings-model settings)
+                         "cancelled model change keeps displayed model"))
+        (clear-pending-input))
+      (clear-pending-input)
+      (queue-test-text
+       (concatenate 'string (string #\Escape) "[B" (string #\Return) "y"))
+      (unwind-protect
+          (progn
+            (settings-choose-model-action runtime)
+            (check-equal "model-b" (settings-model settings)
+                         "confirmed model change applies selected index"))
+        (clear-pending-input))
+      (select-settings-model settings "model-a")
+      (let* ((names (settings-provider-names settings))
+             (target (or (position "openai" names :test #'string=) 0))
+             (current-index (or (position (settings-provider-name settings) names
+                                          :test #'string=)
+                                0))
+             (steps (mod (- target current-index) (length names))))
+        (clear-pending-input)
+        (queue-test-text
+         (concatenate
+          'string
+          (apply #'concat
+                 (loop repeat steps
+                       collect (format nil "~C[B" #\Escape)))
+          (string #\Return) "y" (string #\Return)))
+        (unwind-protect
+            (progn
+              (settings-choose-provider-action runtime)
+              (check-equal "openai" (settings-provider-name settings)
+                           "confirmed provider change switches provider")
+              (check-equal "model-a" (settings-model settings)
+                           "provider change selects model from index"))
+          (clear-pending-input)))
+      (let ((custom-settings (load-settings
+                              :settings-path
+                              (merge-pathnames "provider-cancel-settings.json" root))))
+        (let ((runtime2 (make-runtime :settings custom-settings :ui ui
+                                      :cli (make-cli :skills-dirs '())
+                                      :system "" :messages nil)))
+          (clear-pending-input)
+          (queue-test-text
+           (concatenate
+            'string
+            (apply #'concat
+                   (loop repeat 1 collect (format nil "~C[B" #\Escape)))
+            (string #\Return) "n"))
+          (unwind-protect
+              (progn
+                (settings-choose-provider-action runtime2)
+                (check-equal "deepseek" (settings-provider-name custom-settings)
+                             "cancelled provider change keeps displayed provider"))
+            (clear-pending-input)))))
+    ;; Settings modal action kind
+    (let ((actions '()))
+      (let ((specs (list (list :key "act" :label "Act" :kind :action
+                               :description "run action"
+                               :getter (lambda () "x")
+                               :action (lambda () (push "ran" actions))))))
+        (clear-pending-input)
+        (queue-input-char #\Return)
+        (queue-input-char #\Escape)
+        (unwind-protect
+            (progn
+              (ui-run-settings-modal ui specs)
+              (check-equal '("ran") actions "settings action runs on Enter"))
+          (clear-pending-input))))
+    ;; Settings popup background and dimmed backdrop
+    (let* ((stream (make-string-output-stream))
+           (panel-ui (make-ui settings :stream stream)))
+      (setf (ui-fullscreen-p panel-ui) t
+            (ui-color panel-ui) t
+            (ui-width panel-ui) 70
+            (ui-height panel-ui) 20
+            (ui-modal panel-ui)
+            (make-ui-modal
+             :kind :settings :title "Settings"
+             :selected 0 :scroll 0
+             :specs (list (list :key "theme" :label "Theme" :kind :choice
+                                :description "theme"
+                                :options '("nascence" "ocean")
+                                :getter (lambda () "nascence")
+                                :setter (lambda (value)
+                                          (declare (ignore value)))))))
+      (ui-render panel-ui)
+      (let ((output (get-output-stream-string stream)))
+        (ok (search (format nil "~C[~Am" #\Escape
+                            (ui-theme-style panel-ui :background))
+                    output)
+            "settings popup renders background color")
+        (ok (search (format nil "~C[2m" #\Escape) output)
+            "settings popup dims background content")))
+    ;; Bottom-left agent strip and Shift+Tab cycling
+    (let ((bar-ui (make-ui settings :stream (make-string-output-stream))))
+      (setf (ui-env-info bar-ui)
+            "main · 2 commits · 1 to push | node 22.1.0")
+      (let ((line (strip-ansi (ui-info-bar-render bar-ui 110))))
+        (ok (search "[expert]" line)
+            "agent strip highlights current agent")
+        (ok (search "planner" line)
+            "bottom-left shows built-in planner agent")
+        (ok (search "general" line)
+            "bottom-left shows built-in general agent")
+        (ok (search "main · 2 commits · 1 to push" line)
+            "bottom-center shows git summary")
+        (ok (search "node 22.1.0" line)
+            "bottom-center shows toolchain versions")))
+    (setf (settings-agent settings)
+          (lookup-agent (settings-agents settings) "expert"))
+    (setf (ui-agent-change-fn ui)
+          (lambda (agent)
+            (setf switched (agent-profile-name agent))))
+    (clear-pending-input)
+    (queue-test-text
+     (concatenate 'string (string #\Escape) "[Z" (string #\Escape)))
+    (unwind-protect
+        (ui-read-line ui :completion-enabled-p nil)
+      (clear-pending-input))
+    (check-equal "planner" (agent-profile-name (settings-agent settings))
+                 "Shift+Tab switches to the next built-in agent")
+    (check-equal "planner" switched "agent change callback invoked")
+    ;; Version parsing for toolchain probes
+    (check-equal "22.1.0" (ui-extract-version-number "v22.1.0")
+                 "node version parsed")
+    (check-equal "21.0.1"
+                 (ui-extract-version-number "openjdk version \"21.0.1\" 2026-01-20")
+                 "java version parsed")
+    (check-equal "1.22.0"
+                 (ui-extract-version-number "go version go1.22.0 windows/amd64")
+                 "go version parsed")
+    (check-equal nil (ui-extract-version-number "no version here")
+                 "missing version returns nil")))
+
 (defun main ()
   (let ((root (make-test-directory)))
     (unwind-protect
@@ -2465,6 +2829,7 @@ SECRET_SKILL_TOKEN
            (custom-settings-tests root)
            (ui-entry-tests root)
            (ui-feature-tests root)
+           (ui-new-feature-tests root)
            (capability-tests root)
            (update-tests root)
            (let* ((settings-path (merge-pathnames "settings.json" root))

@@ -31,8 +31,7 @@
   "follow_up_mode": "auto",
   "terminal_progress": true,
   "prompt_history": true,
-  "fast_mode": false,
-  "ultrafast_mode": false,
+  "compute_speed": "standard",
   "tools": {
     "timeout_seconds": 120,
     "max_output_chars": 30000

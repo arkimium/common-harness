@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.5 - TALOS"
+RELEASE_NAME = "Common Harness v0.0.5-patch1 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -503,7 +503,7 @@ def banner_and_commands_test(server: MockServer, root: Path) -> None:
     check("2 skills loaded" in result.stdout, "TUI shows skills line", result.stdout)
     check("I am Common Harness" not in result.stdout,
           "TUI hides skill0 instructions", result.stdout)
-    check("/help commands · Tab completes · Ctrl+E expand · quit" in result.stdout,
+    check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit" in result.stdout,
           "TUI shows updated help hint", result.stdout)
     check("Esc interrupts" not in result.stdout and "F5 retries" not in result.stdout,
           "TUI hint omits Esc/F5", result.stdout)
@@ -740,7 +740,7 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         started = read_until(
             lambda data: b"openai/mock-openai" in data
             and b"/64K" in data
-            and b"\x1b[?25h\x1b[23;" in data
+            and b"\x1b[?25h\x1b[22;" in data
         )
         check(started, "fullscreen TUI renders status line", decoded()[-600:])
         check(b"\x1b[?1049h" in output, "enters alternate screen")
@@ -751,12 +751,12 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
               "status shows provider/model/thinking/speed")
         check("/64K $0.000000" in status,
               "status shows compact context and cost")
-        check(b"\x1b[?25h\x1b[23;" in output,
-              "cursor is placed on the input row (height - 1)")
+        check(b"\x1b[?25h\x1b[22;" in output,
+              "cursor is placed on the input row (height - 2)")
         check("2 skills loaded" in status, "banner shows skills line")
         check("I am Common Harness" not in status,
               "banner hides skill0 content")
-        check("/help commands · Tab completes · Ctrl+E expand · quit" in status,
+        check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit" in status,
               "banner help hint uses updated text")
         check("Esc interrupts" not in status and "F5 retries" not in status,
               "banner omits Esc/F5 hints")
@@ -1172,6 +1172,48 @@ def permissions_test(server: MockServer, root: Path) -> None:
     check(not (prompt_work / TOOL_FILE).exists(),
           "non-interactive ask did not write file")
 
+    always_work = root / "permissions-always-work"
+    always_work.mkdir()
+    (always_work / "protected.txt").write_text("keep", encoding="utf-8")
+    server.clear()
+    always_result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=always_work,
+        stdin="sensitive shell\na\nsensitive shell\n/wq\n",
+    )
+    check(always_result.returncode == 0, "always-allow run exits zero",
+          always_result.stderr)
+    check(always_result.stdout.count("Allow bash") == 1,
+          "always allow applies to later tool calls in the same session",
+          always_result.stdout)
+    check("permission denied" not in always_result.stdout.lower(),
+          "always-allowed shell command was not denied",
+          always_result.stdout)
+    if os.name == "posix":
+        check(not (always_work / "protected.txt").exists(),
+              "always-allowed shell command executed")
+
+    reset_work = root / "permissions-reset-work"
+    reset_work.mkdir()
+    (reset_work / "protected.txt").write_text("keep", encoding="utf-8")
+    server.clear()
+    reset_result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=reset_work,
+        stdin="sensitive shell\na\n/new\nsensitive shell\nn\n/wq\n",
+    )
+    check(reset_result.returncode == 0, "always-allow reset run exits zero",
+          reset_result.stderr)
+    check(reset_result.stdout.count("Allow bash") == 2,
+          "switching conversation clears always allow",
+          reset_result.stdout)
+    check("permission denied" in reset_result.stdout.lower(),
+          "new conversation asks for permission again", reset_result.stdout)
+
 
 def session_commands_test(server: MockServer, root: Path) -> None:
     print("\n-- Session commands --")
@@ -1383,8 +1425,7 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
         "/settings set terminal_progress off\n"
         "/settings set permission_mode readonly\n"
         "/settings set prompt_history off\n"
-        "/settings set fast_mode on\n"
-        "/settings set ultrafast_mode on\n"
+        "/settings set compute_speed ultrafast\n"
         "/settings set compression on\n"
         "/settings set compression_threshold 75\n"
         "/settings set compression_keep_turns 4\n"
@@ -1410,6 +1451,8 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
           "/settings set dialog_style confirmation", result.stdout)
     check("Compression threshold: 75%" in result.stdout,
           "/settings set compression_threshold confirmation", result.stdout)
+    check("Compute speed: ultrafast" in result.stdout,
+          "/settings set compute_speed confirmation", result.stdout)
     check("currency: CNY" in result.stdout and "dialog_style: double" in result.stdout,
           "/settings show includes currency and dialog style", result.stdout)
     check("compression_threshold: 75%" in result.stdout,
@@ -1436,6 +1479,8 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
           "permission mode persisted", json.dumps(saved))
     check(saved.get("prompt_history") is False,
           "prompt_history persisted", json.dumps(saved))
+    check(saved.get("compute_speed") == "ultrafast",
+          "compute_speed persisted", json.dumps(saved))
     check(saved.get("fast_mode") is True, "fast_mode persisted", json.dumps(saved))
     check(saved.get("ultrafast_mode") is True,
           "ultrafast_mode persisted", json.dumps(saved))
@@ -1689,7 +1734,7 @@ def permission_popup_pty_test(server: MockServer, root: Path) -> None:
         check(started, "permission popup test starts", session.text()[-500:])
         session.send(b"sensitive shell\n")
         popup = session.read_until(
-            lambda data: b"Permission required" in data
+            lambda data: b"Permissions Required" in data
             and b"Allow bash" in data
             and b"Deny" in data,
             timeout=12.0,
@@ -1842,8 +1887,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5",
-        "name": "Common Harness v0.0.5 - TALOS",
+        "tag_name": "v0.0.5-patch1",
+        "name": "Common Harness v0.0.5-patch1 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -2035,6 +2080,26 @@ def plan_tool_test(server: MockServer, root: Path) -> None:
         check("- [x] ~finished example~" in content,
               "completed TODO wrapped with tildes", content)
         check("- [ ] next example" in content, "pending TODO written", content)
+
+    planner_path = root / "plan-planner-settings.json"
+    planner_document = settings_document(server.port, root / "skills")
+    planner_document["agent"]["name"] = "planner"
+    planner_document["credentials_path"] = str(root / "plan-planner-credentials.json")
+    planner_document["sessions_dir"] = str(root / "plan-planner-sessions")
+    write_settings(planner_path, planner_document)
+    planner_work = root / "plan-planner-work"
+    planner_work.mkdir()
+    server.clear()
+    planner_result = run_harness(
+        planner_path, "openai", prompt="plan task", cwd=planner_work
+    )
+    check(planner_result.returncode == 0, "planner run exits zero",
+          planner_result.stderr)
+    check("PLAN_OK" in planner_result.stdout, "planner completed plan",
+          planner_result.stdout[-1200:])
+    check("switch to the expert agent" in planner_result.stdout.lower(),
+          "planner completion suggests switching to expert",
+          planner_result.stdout[-1200:])
 
 
 def main() -> int:

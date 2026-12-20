@@ -150,8 +150,8 @@
     "compression_threshold" "compression_keep_turns" "compression_max_tokens"
     "notices" "warnings" "hide_thinking" "http_idle_timeout"
     "session_sharing" "transport" "steering_mode" "follow_up_mode"
-    "terminal_progress" "permission_mode" "prompt_history" "fast_mode"
-    "ultrafast_mode" "provider" "model" "agent" "thinking" "context_length"
+    "terminal_progress" "permission_mode" "prompt_history" "compute_speed"
+    "provider" "model" "agent" "thinking" "context_length"
     "max_steps" "max_tokens" "temperature" "color" "identity.user"
     "identity.assistant"))
 
@@ -247,7 +247,10 @@
                               ("off" . "disable automatic compression")))
     ("compression_mode" . (("auto" . "compress at the threshold percentage")
                            ("on" . "always compress older turns")
-                           ("off" . "disable automatic compression")))))
+                           ("off" . "disable automatic compression")))
+    ("compute_speed" . (("standard" . "standard compute speed")
+                        ("fast" . "faster, lower-preamble replies")
+                        ("ultrafast" . "minimal deliberation, shortest replies")))))
 
 (defun option-completion-items (command options prefix base)
   (loop for (value . description) in options

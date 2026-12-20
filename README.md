@@ -2,7 +2,7 @@
 
 # Common Harness
 
-**Common Harness v0.0.5 - TALOS** is a coding-agent harness written in
+**Common Harness v0.0.5-patch1 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
@@ -16,8 +16,10 @@ SBCL, ASDF/UIOP, and optional system tools.
 
 - **Fullscreen TUI** with live slash/option/shell completion, arrow-highlighted
   Tab completion, closed transcript dialog boxes, right-hand TODO plan sidebar,
-  popups, themes, mouse-wheel scrolling, terminal resize adaptation, ESC
-  interrupt, F5 retry, and Windows console raw-input completion.
+  popups, themes, coalesced mouse-wheel scrolling with cached transcript
+  wrapping, terminal resize adaptation, ESC interrupt, F5 retry, Windows
+  console raw-input completion, a bottom-left agent strip (`Shift+Tab` to
+  switch), and a bottom-center git/toolchain info bar.
 - **Terminal title**: shows `>_ Common Harness` while idle,
   `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
   turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
@@ -30,12 +32,13 @@ SBCL, ASDF/UIOP, and optional system tools.
   it, fetches the LLM index, and opens dialogs for the model, thinking level
   (`low`/`high`/`max`), and compute speed (`standard`/`fast`/`ultrafast`).
   Invalid keys show a retry popup; cancelling returns to the main interface.
-- **Tools**: file read/write/edit, glob/grep, shell, skills, plans/TODOs, plus
-  model-gated `web_search`, `web_fetch`, `parse_file`, `ocr_image`,
-  `transcribe_audio`, and `text_to_speech`. On Windows, `auto` shell transport
-  runs commands directly through PowerShell so native aliases behave as they do
-  in a PowerShell terminal; a shell tool command beginning with `!` reports a
-  syntax error.
+- **Tools**: file read/write/edit, glob/grep, shell, skills, plans/TODOs,
+  `ask_user` (bottom-docked choice/text/secret prompts driven by the LLM with
+  Up/Down selection), plus model-gated `web_search`, `web_fetch`, `parse_file`,
+  `ocr_image`, `transcribe_audio`, and `text_to_speech`. On Windows, `auto`
+  shell transport runs commands directly through PowerShell so native aliases
+  behave as they do in a PowerShell terminal; a shell tool command beginning
+  with `!` reports a syntax error.
 - **Context and cost**: session cost and context usage start at zero after
   login; cost display and pricing accept USD, CNY, EUR, and GBP. Older
   conversation turns are automatically compressed into a model summary at 70%
@@ -48,6 +51,37 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5-patch1 (TALOS)
+
+- Mouse-wheel scrolling coalesces queued wheel events and caches wrapped
+  transcript lines, making history scrolling responsive.
+- Permission prompts are titled `Permissions Required`, dock at the bottom of
+  the TUI, and add an `a` always-allow hotkey scoped to the current
+  conversation (cleared when switching/clearing conversations). LLM-driven
+  multi-option questions use the new bottom-docked `ask_user` tool with
+  Up/Down selection, custom answers, and masked secret input.
+- Tool activity now renders as `Executing` (including `bash`); thinking and
+  executing colors are darker, assistant output is brighter/bold, and
+  thinking/executing default to ASCII boxes while assistant replies use
+  rounded boxes.
+- `/settings` provider and model rows open indexed choosers (fetching the
+  provider model index) and require confirmation before changing the displayed
+  provider/model or persisted model.
+- Separate `fast_mode`/`ultrafast_mode` selections are merged into one
+  `compute_speed` (`standard`/`fast`/`ultrafast`) option in `/settings` and
+  `/settings set compute_speed`; legacy keys remain readable/persisted.
+- `skill0` only introduces Common Harness when the user asks who it is, never
+  on the first turn or a greeting.
+- The `/settings` popup renders on a themed background color with the rest of
+  the TUI dimmed behind it.
+- The bottom-left bar lists built-in agents with the current one highlighted;
+  `Shift+Tab` cycles agents, and planner replies end with a reminder to switch
+  to `expert` before executing the plan.
+- The bottom-center bar shows the current git branch, commit count, unpushed
+  commit count (or `no upstream`), and installed versions of Node.js, Python,
+  Java, Go, Rust, Ruby, PHP, Swift, Dart, Flutter, and MATLAB, refreshed in the
+  background.
 
 ### What's new in v0.0.5 (TALOS)
 
@@ -157,7 +191,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.5 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5-patch1 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -167,7 +201,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.5 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5-patch1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -212,7 +246,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.5 - TALOS
+./dist/cm --version           # Common Harness v0.0.5-patch1 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -316,8 +350,9 @@ implemented; OAuth login is not supported (API keys only).
   success displays `Your PROVIDER API Key is valid! Saving to the configuration
   file`, saves the key, fetches the LLM index, and presents dialogs for the
   model, thinking level, and compute speed. Fullscreen TUI uses centered
-  popups; line-based interactive terminals use prompts; piped scripts keep
-  defaults.
+  picker dialogs, bottom-docked permission and `ask_user` prompts, and a
+  layered `/settings` panel; line-based interactive terminals use prompts;
+  piped scripts keep defaults.
 - An invalid key (HTTP 401/403) displays `Your PROVIDER API Key is invalid.
   Please re-enter the API Key or switch another provider to log in.` and opens
   a popup to re-enter the key. Cancelling the popup returns to the main
@@ -337,9 +372,12 @@ implemented; OAuth login is not supported (API keys only).
   `reasoning_effort` for OpenAI-compatible providers, `thinking` fields for
   Z.AI, and `budget_tokens` for Anthropic; `none` providers still receive
   guidance in the system prompt.
-- Compute speed: `standard`, `fast`, `ultrafast` (persisted as
-  `fast_mode`/`ultrafast_mode`, shown in the status bar, included in prompt
-  guidance).
+- Compute speed: `standard`, `fast`, `ultrafast` selected through the single
+  `/settings` **Compute speed** option or `/settings set compute_speed VALUE`
+  (persisted as `compute_speed` with legacy `fast_mode`/`ultrafast_mode`
+  compatibility, shown in the status bar, included in prompt guidance).
+  Provider and model rows in `/settings` fetch the provider model index and
+  require confirmation before changing the displayed provider or model.
 - Context: `agent.context_length` (default `128000`), `agent.max_tokens`,
   `auto_compaction` (default on), and automatic compression. Compression
   summarizes older complete turns into a model summary when context usage
@@ -377,7 +415,11 @@ reasoning, tools, modals, and the `You` input box at the bottom) and the
 consistent wrapping/padding, and themed headers. Built-in dialog box styles
 are `rounded`, `square`, `double`, `heavy`, `dashed`, and `ascii`; each theme
 selects a default style and `/settings set dialog_style NAME` (or `theme` to
-follow the active theme) overrides it.
+follow the active theme) overrides it. By default (`dialog_style = theme`),
+thinking and executing boxes use ASCII borders while assistant replies use
+rounded boxes; thinking/executing colors are darker and assistant text is
+brighter bold for contrast. The `/settings` popup layers a themed background
+panel over a dimmed TUI.
 
 ### Model capabilities
 
@@ -434,8 +476,7 @@ created if absent. Example:
   "compression_keep_turns": 2,
   "compression_max_tokens": 1024,
   "transport": "auto",
-  "fast_mode": false,
-  "ultrafast_mode": false,
+  "compute_speed": "standard",
   "tools": { "timeout_seconds": 120, "max_output_chars": 30000 },
   "providers": {
     "local": {
@@ -464,7 +505,8 @@ Common settings: `identity`, `agent` (`name`, `thinking`, `context_length`,
 `notices`, `warnings`, `hide_thinking`, `http_idle_timeout`,
 `session_sharing`, `transport` (`auto`, `posix`, `powershell`, `cmd`),
 `steering_mode`, `follow_up_mode`, `terminal_progress`, `prompt_history`,
-`fast_mode`, `ultrafast_mode`, `tools`, and `agents`. Provider overrides
+`compute_speed` (`standard`, `fast`, `ultrafast`; legacy `fast_mode` and
+`ultrafast_mode` are still accepted), `tools`, and `agents`. Provider overrides
 support `api` (`openai`/`anthropic`), `base_url`, `model`, `label`,
 `api_key_env`/`_envs`, `api_key_required`, `max_tokens_param`,
 `echo_reasoning`, `thinking_style` (`reasoning_effort`, `zai`, `thinking`,
@@ -483,9 +525,12 @@ support `api` (`openai`/`anthropic`), `base_url`, `model`, `label`,
 | `toolmaker` | Build, repair, and verify tools/scripts | all tools |
 | `teacher` | Explain code/concepts without edits | read-only |
 
-Switch with `/switch NAME` or `/agents`. Custom agents can be defined under
-`agents` in settings with `description`, `prompt`/`system`, and `tools`.
-Subagent delegation is not implemented.
+Switch with `/switch NAME`, `/agents`, or `Shift+Tab` in the fullscreen input
+(the bottom-left bar lists the agents and highlights the current one). Custom
+agents can be defined under `agents` in settings with `description`,
+`prompt`/`system`, and `tools`. Subagent delegation is not implemented. When
+the planner agent finishes a reply, the TUI reminds you to switch to `expert`
+before executing the plan.
 
 ### Permissions, skills, and sessions
 
@@ -493,8 +538,15 @@ Subagent delegation is not implemented.
   shell commands in interactive sessions, denies in non-interactive runs),
   `allow` (no confirmation), `readonly` (no write/edit tools; sensitive shell
   commands denied). Basic read-only shell commands auto-run in `ask`/`readonly`.
+  Fullscreen permission prompts dock at the bottom, navigate with Up/Down or
+  `y`/`n`, and support `a` to always allow that tool for the current
+  conversation only (cleared by `/new`, `/session new|load`, `/clean`, and
+  `/clear`). LLM-initiated questions use the `ask_user` tool, which also docks
+  at the bottom with Up/Down option selection, custom answers, and masked
+  secret input.
 - Skills live in `<settings-dir>/skills/<name>/SKILL.md` (plus built-in
-  `skill0`), with nested directories scanned recursively and no limit on the
+  `skill0`, which only introduces Common Harness when the user explicitly asks
+  who it is), with nested directories scanned recursively and no limit on the
   number of skills loaded. The same directory/file path discovered twice is
   ignored silently. In fullscreen mode `/skills` opens a management popup
   (`↑/↓` navigate, `Enter` load/reload, `l` load from path, `d` delete managed
@@ -510,7 +562,7 @@ Subagent delegation is not implemented.
 ### Tools and commands
 
 Tools: `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `skill`,
-`update_plan`, and the capability-gated tools above. `update_plan` writes a
+`update_plan`, `ask_user`, and the capability-gated tools above. `update_plan` writes a
 markdown plan (default `PLAN.md`) and drives the right-hand TODO sidebar;
 completed items render as `~item~`. Tool output is capped; harness warnings
 stay out of model context. Command timeout uses `timeout`/`gtimeout` when
@@ -530,8 +582,12 @@ confirmation popups (model/thinking/speed/settings/update/skills) navigate with
 Up/Down or PgUp/PgDn. Slash commands run locally and are not gated by the
 model tool permission mode. `Ctrl+E` toggles detailed thinking and tool output
 live, including while a command is running; compact command output shows
-`Running Command: ...`, then `OK, <time>` or `FAILED, <time>`. The conversation
-scrolls with the mouse wheel, PgUp/PgDn, or Ctrl+Up/Down. Run
+`Executing: ...`, then `OK, <time>` or `FAILED, <time>`. The conversation
+scrolls with the mouse wheel (queued wheel events are coalesced and transcript
+wrapping is cached), PgUp/PgDn, or Ctrl+Up/Down. The bottom-left bar lists
+agents (`Shift+Tab` cycles them), and the bottom-center bar shows the current
+git branch, commit count, unpushed commit count, and installed toolchain
+versions for the workspace. Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,
 `--skills-dir`, `--prompt`, `--no-color`, `--resume-file`, `--version`).

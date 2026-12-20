@@ -93,6 +93,8 @@ Speed mode guidance: ~A"
               (funcall field "name"))
              ((string= tool-name "update_plan")
               "plan and TODOs")
+             ((string= tool-name "ask_user")
+              (funcall field "question"))
              (t
               (and arguments (encode-json arguments))))))
     (truncate-string (or summary tool-name) 120)))
@@ -349,10 +351,23 @@ Returns (values kept-messages dropped-turn-count estimated-tokens)."
 (defun find-active-tool (name tools)
   (find name tools :key #'tool-name :test #'string=))
 
+(defun permission-confirm-answer (confirm-fn prompt)
+  "Interpret a CONFIRM-FN answer. Returns (values allowed-p always-allow-p)."
+  (let ((answer (and confirm-fn (funcall confirm-fn prompt))))
+    (cond
+      ((or (eq answer t) (eq answer :allow))
+       (values t nil))
+      ((eq answer :always-allow)
+       (values t t))
+      (t
+       (values nil nil)))))
+
 (defun tool-permission-check (settings tool-name summary confirm-fn
-                              &key arguments-json)
-  "Return (values allowed-p denial-message). Basic read-only shell commands are
-allowed without prompting; sensitive commands follow the permission mode."
+                              &key arguments-json session-allowed-fn)
+  "Return (values allowed-p denial-message always-allowed-p). Basic read-only
+shell commands are allowed without prompting; sensitive commands follow the
+permission mode. SESSION-ALLOWED-FN reports tools already always-allowed for
+the current conversation."
   (let ((agent (settings-agent settings))
         (mode (settings-permissions settings)))
     (cond
@@ -374,25 +389,38 @@ allowed without prompting; sensitive commands follow the permission mode."
            ((string= mode "readonly")
             (values nil "ERROR: permission denied: sensitive shell command in readonly mode."))
            ((string= mode "ask")
-            (let ((prompt (format nil "Allow bash~@[ · ~A~]?"
-                                  (or command summary))))
-              (if (and confirm-fn (funcall confirm-fn prompt))
-                  (values t nil)
-                  (values nil "ERROR: permission denied: permission mode is ask."))))
+            (cond
+              ((and session-allowed-fn (funcall session-allowed-fn tool-name))
+               (values t nil))
+              (t
+               (let ((prompt (format nil "Allow bash~@[ · ~A~]?"
+                                     (or command summary))))
+                 (multiple-value-bind (allowed always)
+                     (permission-confirm-answer confirm-fn prompt)
+                   (if allowed
+                       (values t nil always)
+                       (values nil "ERROR: permission denied: permission mode is ask.")))))))
            (t (values t nil)))))
       ((and (string= mode "readonly") (mutating-tool-p tool-name))
        (values nil "ERROR: permission denied: permission mode is readonly."))
       ((and (string= mode "ask") (mutating-tool-p tool-name))
-       (let ((prompt (format nil "Allow ~A~@[ · ~A~]?"
-                            tool-name summary)))
-         (if (and confirm-fn (funcall confirm-fn prompt))
-             (values t nil)
-             (values nil "ERROR: permission denied: permission mode is ask."))))
+       (cond
+         ((and session-allowed-fn (funcall session-allowed-fn tool-name))
+          (values t nil))
+         (t
+          (let ((prompt (format nil "Allow ~A~@[ · ~A~]?"
+                                tool-name summary)))
+            (multiple-value-bind (allowed always)
+                (permission-confirm-answer confirm-fn prompt)
+              (if allowed
+                  (values t nil always)
+                  (values nil "ERROR: permission denied: permission mode is ask.")))))))
       (t
        (values t nil)))))
 
 (defun run-agent-turn (settings provider system messages skills ui
-                       &key confirm-fn on-usage)
+                       &key confirm-fn on-usage session-allowed-fn
+                         on-always-allow)
   (let ((tools (active-tools settings))
         (context (make-tool-context :settings settings :skills skills :ui ui))
         (steps 0)
@@ -449,9 +477,17 @@ allowed without prompting; sensitive commands follow the permission mode."
                         (start (get-internal-real-time)))
                    (ui-tool-call ui name summary :arguments arguments-json)
                    (multiple-value-bind (result success warning)
-                       (multiple-value-bind (allowed denial)
-                           (tool-permission-check settings name summary confirm-fn
-                                                  :arguments-json arguments-json)
+                       (multiple-value-bind (allowed denial always-allowed)
+                           (progn
+                             (multiple-value-bind (allowed denial always)
+                                 (tool-permission-check
+                                  settings name summary confirm-fn
+                                  :arguments-json arguments-json
+                                  :session-allowed-fn session-allowed-fn)
+                               (when (and always on-always-allow)
+                                 (funcall on-always-allow name))
+                               (values allowed denial always)))
+                         (declare (ignore always-allowed))
                          (if (not allowed)
                              (values denial nil nil)
                              (if tool
