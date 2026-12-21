@@ -7,12 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to rebuild/publish (for example v0.0.5-patch4)"
+        description: "Release tag to rebuild/publish (for example v0.0.5-patch5)"
         required: true
         type: string
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
@@ -318,3 +319,12 @@ jobs:
               --title "$RELEASE_TITLE" --notes-file release-notes.md "${extra[@]}" \
               --target "$GITHUB_SHA" artifacts/*
           fi
+
+      - name: Refresh Pages latest version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" || \
+            echo "::warning::could not dispatch Pages workflow to refresh /latest"

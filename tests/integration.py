@@ -7,9 +7,12 @@ import json
 import os
 import stat
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from shutil import which as which_executable
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -29,7 +32,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.5-patch4 - TALOS"
+RELEASE_NAME = "Common Harness v0.0.5-patch5 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -1982,8 +1985,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5-patch4",
-        "name": "Common Harness v0.0.5-patch4 - TALOS",
+        "tag_name": "v0.0.5-patch5",
+        "name": "Common Harness v0.0.5-patch5 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -2197,12 +2200,162 @@ def plan_tool_test(server: MockServer, root: Path) -> None:
           planner_result.stdout[-1200:])
 
 
+def installer_script_test(root: Path) -> None:
+    print("\n-- Release installers --")
+    sh = which_executable("sh") or "sh"
+    script = ROOT / "scripts" / "install-release.sh"
+    intel_warning = (
+        "The experimental maintenance for this architecture package will end in April 2027, "
+        "after which maintenance updates for this architecture will no longer be provided. "
+        "We apologize for any inconvenience caused."
+    )
+    result = subprocess.run(
+        [
+            sh, str(script),
+            "--os", "macos", "--arch", "x86_64",
+            "--version", "0.0.5-patch5", "--dry-run",
+            "--prefix", str(root / "installer-prefix"),
+        ],
+        cwd=root,
+        env=base_env(),
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    check(result.returncode == 0, "installer Intel Mac dry-run exits zero",
+          result.stderr)
+    check(intel_warning in result.stdout,
+          "Intel Mac maintenance warning shown before install", result.stdout)
+    check("Detected OS:   macos" in result.stdout
+          and "Detected arch: x86_64" in result.stdout,
+          "installer reports detected OS and architecture", result.stdout)
+    check("Platform:   macos-x86_64" in result.stdout,
+          "installer selects macos-x86_64 platform", result.stdout)
+    check("Asset:      common-harness-0.0.5-patch5-macos-x86_64.tar.gz" in result.stdout,
+          "installer selects Intel Mac archive", result.stdout)
+
+    result = subprocess.run(
+        [
+            sh, str(script),
+            "--os", "macos", "--arch", "arm64",
+            "--version", "0.0.5-patch5", "--dry-run",
+            "--prefix", str(root / "installer-prefix"),
+        ],
+        cwd=root,
+        env=base_env(),
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    check(result.returncode == 0, "installer Apple Silicon dry-run exits zero",
+          result.stderr)
+    check(intel_warning not in result.stdout,
+          "Apple Silicon does not show Intel Mac warning", result.stdout)
+    check("Asset:      common-harness-0.0.5-patch5-macos-arm64.tar.gz" in result.stdout,
+          "installer selects Apple Silicon archive", result.stdout)
+
+    class LatestFallbackHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api"):
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b"api unavailable")
+            elif self.path.startswith("/latest"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"9.9.9\n")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), LatestFallbackHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = base_env()
+        env["COMMON_HARNESS_RELEASE_API_URL"] = f"http://127.0.0.1:{port}/api"
+        env["COMMON_HARNESS_LATEST_URL"] = f"http://127.0.0.1:{port}/latest"
+        result = subprocess.run(
+            [
+                sh, str(script),
+                "--os", "linux", "--arch", "arm64", "--dry-run",
+                "--prefix", str(root / "installer-prefix"),
+            ],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        check(result.returncode == 0, "installer fallback latest lookup exits zero",
+              result.stderr)
+        check("Release:    v9.9.9" in result.stdout,
+              "installer resolves latest via fallback URL", result.stdout)
+        check("Asset:      common-harness-9.9.9-linux-arm64.tar.gz" in result.stdout,
+              "installer selects Linux arm64 fallback archive", result.stdout)
+
+        powershell = which_executable("powershell") or which_executable("pwsh")
+        if powershell:
+            ps_script = ROOT / "scripts" / "install-release.ps1"
+            ps_result = subprocess.run(
+                [
+                    powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(ps_script),
+                    "-OS", "macos", "-Arch", "x86_64",
+                    "-Version", "0.0.5-patch5", "-DryRun",
+                    "-Prefix", str(root / "installer-ps-prefix"),
+                ],
+                cwd=root,
+                env=base_env(),
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            check(ps_result.returncode == 0, "PowerShell installer Intel Mac dry-run exits zero",
+                  ps_result.stderr)
+            check(intel_warning in ps_result.stdout,
+                  "PowerShell Intel Mac maintenance warning shown", ps_result.stdout)
+            check("Platform:   macos-x86_64" in ps_result.stdout,
+                  "PowerShell installer selects macos-x86_64", ps_result.stdout)
+            ps_fallback = subprocess.run(
+                [
+                    powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(ps_script),
+                    "-OS", "linux", "-Arch", "arm64",
+                    "-ApiUrl", env["COMMON_HARNESS_RELEASE_API_URL"],
+                    "-LatestUrl", env["COMMON_HARNESS_LATEST_URL"],
+                    "-DryRun",
+                    "-Prefix", str(root / "installer-ps-prefix"),
+                ],
+                cwd=root,
+                env=base_env(),
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            check(ps_fallback.returncode == 0,
+                  "PowerShell installer fallback latest lookup exits zero",
+                  ps_fallback.stderr)
+            check("Release:    v9.9.9" in ps_fallback.stdout,
+                  "PowerShell installer resolves latest via fallback URL",
+                  ps_fallback.stdout + ps_fallback.stderr)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="common-harness-integration-") as temporary:
         root = Path(temporary)
         skills = root / "skills"
         write_skill(skills)
         version_and_help_test(root)
+        installer_script_test(root)
         with MockServer() as server:
             (root / "settings.json").write_text(
                 json.dumps(settings_document(server.port, skills), indent=2),

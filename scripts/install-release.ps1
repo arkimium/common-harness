@@ -6,16 +6,24 @@ param(
     [string]$Arch = "",
     [string]$BaseUrl = "",
     [string]$ApiUrl = "",
+    [string]$LatestUrl = "",
+    [string]$MirrorPrefix = "",
     [switch]$NoConfig,
     [switch]$DryRun,
     [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSVersionTable.PSVersion.Major -le 5) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
 
 $Repo = "arkimium/common-harness"
 $DefaultApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 $DefaultDownloadBase = "https://github.com/$Repo/releases/download"
+$DefaultLatestUrl = "https://arkimium.github.io/common-harness/latest"
+$DefaultMirrorPrefix = "https://gh-proxy.com/"
+$IntelMacWarning = "The experimental maintenance for this architecture package will end in April 2027, after which maintenance updates for this architecture will no longer be provided. We apologize for any inconvenience caused."
 
 if ($Help) {
     Write-Host @"
@@ -33,18 +41,21 @@ Options:
   -Arch ARCH        Override detected CPU architecture (x86_64, arm64, ...)
   -BaseUrl URL      Override release download base URL
   -ApiUrl URL       Override GitHub release API URL used for "latest"
+  -LatestUrl URL    Override fallback latest-version URL
+  -MirrorPrefix URL Override fallback download/API mirror prefix
   -NoConfig         Install only the executable; do not create settings/skills
   -DryRun           Print the detected platform, asset URL, and paths without downloading
   -Help             Show this help
 
 Environment:
   COMMON_HARNESS_RELEASE_VERSION, COMMON_HARNESS_RELEASE_API_URL,
-  COMMON_HARNESS_RELEASE_DOWNLOAD_BASE, COMMON_HARNESS_CONFIG_DIR,
+  COMMON_HARNESS_RELEASE_DOWNLOAD_BASE, COMMON_HARNESS_LATEST_URL,
+  COMMON_HARNESS_RELEASE_MIRROR_PREFIX, COMMON_HARNESS_CONFIG_DIR,
   COMMON_HARNESS_PREFIX, PREFIX.
 
 Examples:
   irm https://arkimium.github.io/common-harness/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.5-patch4
+  & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) -Version 0.0.5-patch5
 "@
     exit 0
 }
@@ -96,16 +107,57 @@ function Get-PlatformOS {
 
 function Get-PlatformArch {
     if ($Arch) { return (Normalize-Arch $Arch) }
+    $osName = Get-PlatformOS
+    if ($osName -eq "macos") {
+        try {
+            $armFlag = (& sysctl -in hw.optional.arm64 2>$null)
+            if ([string]$armFlag -match '^\s*1\s*$') { return "arm64" }
+        } catch { }
+    }
     $raw = $env:PROCESSOR_ARCHITEW6432
     if (-not $raw) { $raw = $env:PROCESSOR_ARCHITECTURE }
-    if (-not $raw) {
-        try {
-            $raw = (& uname -m 2>$null)
-        } catch {
-            $raw = "x86_64"
-        }
+    if ($raw) {
+        $normalized = Normalize-Arch ([string]$raw)
+        if ($normalized) { return $normalized }
     }
-    return (Normalize-Arch ([string]$raw))
+    try {
+        $runtimeArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+        if ($runtimeArch) {
+            $normalized = Normalize-Arch ([string]$runtimeArch)
+            if ($normalized) { return $normalized }
+        }
+    } catch { }
+    try {
+        $unameArch = (& uname -m 2>$null)
+        if ($unameArch) { return (Normalize-Arch ([string]$unameArch)) }
+    } catch { }
+    return "x86_64"
+}
+
+function Get-CurlCommand {
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $curl) {
+        $curl = Get-Command curl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    return $curl
+}
+
+function Get-MirrorUrl {
+    param([string]$Url)
+    if (-not $MirrorPrefix) { return $null }
+    if ($MirrorPrefix -in @("off", "none", "0")) { return $null }
+    if ($Url -match '^https://(github\.com|api\.github\.com|objects\.githubusercontent\.com)/') {
+        return (($MirrorPrefix.TrimEnd('/')) + "/" + $Url)
+    }
+    return $null
+}
+
+function Get-VersionFromTag {
+    param([string]$Tag)
+    $resolved = ([string]$Tag).Trim()
+    $resolved = ($resolved -replace '^[vV]', '')
+    if ($resolved -match '^[0-9]') { return $resolved }
+    return $null
 }
 
 function Resolve-ReleaseVersion {
@@ -114,51 +166,120 @@ function Resolve-ReleaseVersion {
         return ($Requested -replace '^[vV]', '')
     }
     Write-Host "Looking up the latest Common Harness release..."
-    try {
-        $headers = @{
-            "User-Agent" = "common-harness-installer"
-            "Accept" = "application/vnd.github+json"
+    $errors = @()
+    $headers = @{
+        "User-Agent" = "common-harness-installer"
+        "Accept" = "application/vnd.github+json"
+    }
+    $apiCandidates = @($ApiUrl)
+    $mirroredApi = Get-MirrorUrl $ApiUrl
+    if ($mirroredApi -and $mirroredApi -ne $ApiUrl) { $apiCandidates += $mirroredApi }
+    foreach ($candidate in $apiCandidates) {
+        try {
+            $release = Invoke-RestMethod -Uri $candidate -Headers $headers -TimeoutSec 45
+            $resolved = Get-VersionFromTag ([string]$release.tag_name)
+            if ($resolved) { return $resolved }
+            $errors += "API ${candidate}: response did not contain tag_name"
+        } catch {
+            $errors += "API ${candidate}: $($_.Exception.Message)"
         }
-        $release = Invoke-RestMethod -Uri $ApiUrl -Headers $headers -TimeoutSec 45
-    } catch {
-        throw "Could not fetch the latest release from $ApiUrl`: $($_.Exception.Message)"
     }
-    $tag = [string]$release.tag_name
-    $resolved = ($tag -replace '^[vV]', '')
-    if (-not $resolved) {
-        throw "Could not read tag_name from the GitHub release API response."
+    if ($LatestUrl) {
+        try {
+            $separator = if ($LatestUrl.Contains("?")) { "&" } else { "?" }
+            $fetchUrl = $LatestUrl + $separator + "ts=" + (Get-Date -Format "yyyyMMddHHmmss")
+            $latestHeaders = @{
+                "User-Agent" = "common-harness-installer"
+                "Cache-Control" = "no-cache"
+            }
+            $latestResponse = Invoke-WebRequest -Uri $fetchUrl -Headers $latestHeaders -UseBasicParsing -TimeoutSec 30
+            $firstLine = (([string]$latestResponse.Content) -split "`r?`n" | Select-Object -First 1)
+            $resolved = Get-VersionFromTag (([string]$firstLine).Trim())
+            if ($resolved) { return $resolved }
+            $errors += "latest URL ${LatestUrl}: response did not contain a version"
+        } catch {
+            $errors += "latest URL ${LatestUrl}: $($_.Exception.Message)"
+        }
     }
-    return $resolved
+    $curl = Get-CurlCommand
+    if ($curl) {
+        $curlPath = if ($curl.Source) { $curl.Source } else { $curl.Path }
+        $nullDevice = if ($env:OS -eq "Windows_NT" -or $env:WINDIR) { "NUL" } else { "/dev/null" }
+        $releaseUrl = "https://github.com/$Repo/releases/latest"
+        $redirectCandidates = @($releaseUrl)
+        $mirroredRelease = Get-MirrorUrl $releaseUrl
+        if ($mirroredRelease -and $mirroredRelease -ne $releaseUrl) { $redirectCandidates += $mirroredRelease }
+        foreach ($candidate in $redirectCandidates) {
+            try {
+                $effective = (& $curlPath --fail --silent --show-error --location --head `
+                    --connect-timeout 20 --max-time 45 --output $nullDevice `
+                    --write-out '%{url_effective}' --header 'User-Agent: common-harness-installer' `
+                    $candidate 2>$null | Select-Object -Last 1)
+                if ($LASTEXITCODE -eq 0 -and $effective) {
+                    $tag = (([string]$effective).Trim() -replace '.*/', '')
+                    $resolved = Get-VersionFromTag $tag
+                    if ($resolved) { return $resolved }
+                }
+            } catch {
+                $errors += "redirect ${candidate}: $($_.Exception.Message)"
+            }
+        }
+    }
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh) {
+        try {
+            $tag = (& $gh.Source release view --repo $Repo --json tagName --jq .tagName 2>$null | Select-Object -First 1)
+            $resolved = Get-VersionFromTag (([string]$tag).Trim())
+            if ($resolved) { return $resolved }
+        } catch {
+            $errors += "gh: $($_.Exception.Message)"
+        }
+    }
+    throw "Could not find the latest release from API, mirror, latest URL, redirect, or gh. Pass -Version VER to install a specific release. Details: $($errors -join '; ')"
 }
 
 function Download-File {
     param([string]$Url, [string]$Destination)
-    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $curl) {
-        $curl = Get-Command curl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    }
-    if ($curl) {
-        $curlPath = if ($curl.Source) { $curl.Source } else { $curl.Path }
-        & $curlPath --fail --location --retry 2 --connect-timeout 20 --max-time 300 `
-            --silent --show-error --output $Destination $Url
-        if ($LASTEXITCODE -ne 0) {
-            throw "Download failed (curl exit $LASTEXITCODE): $Url"
+    $candidates = @($Url)
+    $mirrored = Get-MirrorUrl $Url
+    if ($mirrored -and $mirrored -ne $Url) { $candidates += $mirrored }
+    $curl = Get-CurlCommand
+    $curlPath = if ($curl) { if ($curl.Source) { $curl.Source } else { $curl.Path } } else { $null }
+    $lastError = "Download failed: $Url"
+    for ($i = 0; $i -lt $candidates.Count; $i++) {
+        $candidate = $candidates[$i]
+        if ($i -gt 0) {
+            Write-Host "Direct download failed; retrying via mirror: $candidate"
         }
-        return
-    }
-    $previousProgress = $ProgressPreference
-    $ProgressPreference = "SilentlyContinue"
-    try {
-        if ($PSVersionTable.PSVersion.Major -le 5) {
-            Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
-        } else {
-            Invoke-WebRequest -Uri $Url -OutFile $Destination
+        if (Test-Path -LiteralPath $Destination) {
+            Remove-Item -Force -ErrorAction SilentlyContinue $Destination
         }
-    } catch {
-        throw "Download failed: $Url ($($_.Exception.Message))"
-    } finally {
-        $ProgressPreference = $previousProgress
+        try {
+            if ($curlPath) {
+                & $curlPath --fail --location --retry 2 --connect-timeout 20 --max-time 300 `
+                    --silent --show-error --output $Destination $candidate
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Download failed (curl exit $LASTEXITCODE): $candidate"
+                }
+            } else {
+                $previousProgress = $ProgressPreference
+                $ProgressPreference = "SilentlyContinue"
+                try {
+                    if ($PSVersionTable.PSVersion.Major -le 5) {
+                        Invoke-WebRequest -Uri $candidate -OutFile $Destination -UseBasicParsing
+                    } else {
+                        Invoke-WebRequest -Uri $candidate -OutFile $Destination
+                    }
+                } finally {
+                    $ProgressPreference = $previousProgress
+                }
+            }
+            return
+        } catch {
+            $lastError = $_.Exception.Message
+        }
     }
+    throw $lastError
 }
 
 function Get-Sha256 {
@@ -185,6 +306,10 @@ if (-not $BaseUrl) { $BaseUrl = $env:COMMON_HARNESS_RELEASE_DOWNLOAD_BASE }
 if (-not $ApiUrl) { $ApiUrl = $env:COMMON_HARNESS_RELEASE_API_URL }
 if (-not $ApiUrl) { $ApiUrl = $DefaultApiUrl }
 if (-not $BaseUrl) { $BaseUrl = $DefaultDownloadBase }
+if (-not $LatestUrl) { $LatestUrl = $env:COMMON_HARNESS_LATEST_URL }
+if (-not $LatestUrl) { $LatestUrl = $DefaultLatestUrl }
+if (-not $MirrorPrefix) { $MirrorPrefix = $env:COMMON_HARNESS_RELEASE_MIRROR_PREFIX }
+if (-not $MirrorPrefix) { $MirrorPrefix = $DefaultMirrorPrefix }
 
 if (-not $Prefix) {
     if ($env:COMMON_HARNESS_PREFIX) { $Prefix = $env:COMMON_HARNESS_PREFIX }
@@ -204,9 +329,22 @@ $platformOs = Get-PlatformOS
 $platformArch = Get-PlatformArch
 if (-not $platformOs) { throw "Could not detect the host OS; pass -OS." }
 if (-not $platformArch) { throw "Could not detect the host CPU architecture; pass -Arch." }
+$platform = "$platformOs-$platformArch"
+$supportedPlatforms = @(
+    "linux-x86_64", "linux-arm64", "linux-x86", "linux-arm", "linux-ppc64le",
+    "linux-riscv64", "linux-loongarch64", "macos-x86_64", "macos-arm64",
+    "windows-x86_64", "windows-arm64"
+)
+if ($supportedPlatforms -notcontains $platform) {
+    throw "Unsupported platform $platform. Supported platforms: $($supportedPlatforms -join ', ')."
+}
+Write-Host "Detected OS:   $platformOs"
+Write-Host "Detected arch: $platformArch"
+if ($platformOs -eq "macos" -and $platformArch -eq "x86_64") {
+    Write-Host "Warning: $IntelMacWarning"
+}
 
 $resolvedVersion = Resolve-ReleaseVersion $Version
-$platform = "$platformOs-$platformArch"
 $tag = "v$resolvedVersion"
 $archiveExt = if ($platformOs -eq "windows") { "zip" } else { "tar.gz" }
 $binName = if ($platformOs -eq "windows") { "cm.exe" } else { "cm" }

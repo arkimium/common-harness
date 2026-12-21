@@ -7,6 +7,7 @@ on:
     paths:
       - "scripts/install-release.sh"
       - "scripts/install-release.ps1"
+      - "src/settings.lisp"
       - "site/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -29,6 +30,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Prepare static site
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -39,6 +42,24 @@ jobs:
           if [ -f site/index.html ]; then
             cp site/index.html _site/index.html
           fi
+          version=""
+          release_json=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: common-harness-pages" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" \
+            2>/dev/null || true)
+          if [ -n "$release_json" ]; then
+            version=$(printf '%s\n' "$release_json" \
+              | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+              | head -n 1 \
+              | sed 's/^[vV]//')
+          fi
+          if [ -z "$version" ]; then
+            version=$(sed -n 's/^[[:space:]]*(defparameter[[:space:]]*+version+[[:space:]]*"\([^"]*\)".*/\1/p' src/settings.lisp | head -n 1)
+          fi
+          [ -n "$version" ] || { echo "::error::could not determine latest release version"; exit 1; }
+          printf '%s\n' "$version" > _site/latest
           touch _site/.nojekyll
           find _site -maxdepth 2 -type f -ls
 

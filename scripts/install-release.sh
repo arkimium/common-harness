@@ -5,6 +5,9 @@ set -eu
 REPO="arkimium/common-harness"
 DEFAULT_API_URL="https://api.github.com/repos/$REPO/releases/latest"
 DEFAULT_DOWNLOAD_BASE="https://github.com/$REPO/releases/download"
+DEFAULT_LATEST_URL="https://arkimium.github.io/common-harness/latest"
+DEFAULT_MIRROR_PREFIX="https://gh-proxy.com/"
+INTEL_MAC_WARNING="The experimental maintenance for this architecture package will end in April 2027, after which maintenance updates for this architecture will no longer be provided. We apologize for any inconvenience caused."
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -31,17 +34,19 @@ Options:
   --arch ARCH        Override detected CPU architecture (x86_64, arm64, ...)
   --base-url URL     Override release download base URL
   --api-url URL      Override GitHub release API URL used for "latest"
+  --latest-url URL   Override fallback latest-version URL
   --no-config        Install only the executable; do not create settings/skills
   --dry-run          Print the detected platform, asset URL, and paths without downloading
   -h, --help         Show this help
 
 Environment:
   COMMON_HARNESS_RELEASE_VERSION, COMMON_HARNESS_RELEASE_API_URL,
-  COMMON_HARNESS_RELEASE_DOWNLOAD_BASE, PREFIX, COMMON_HARNESS_CONFIG_DIR.
+  COMMON_HARNESS_RELEASE_DOWNLOAD_BASE, COMMON_HARNESS_LATEST_URL,
+  COMMON_HARNESS_RELEASE_MIRROR_PREFIX, PREFIX, COMMON_HARNESS_CONFIG_DIR.
 
 Examples:
   curl -fsSL https://arkimium.github.io/common-harness/install | sh
-  curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.5-patch4
+  curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.5-patch5
 EOF
 }
 
@@ -82,6 +87,15 @@ detect_os() {
 }
 
 detect_arch() {
+  _os=$(uname -s 2>/dev/null || printf 'unknown')
+  if [ "$_os" = "Darwin" ]; then
+    _arm64=$(sysctl -in hw.optional.arm64 2>/dev/null || true)
+    _translated=$(sysctl -in sysctl.proc_translated 2>/dev/null || true)
+    if [ "$_arm64" = "1" ] || [ "$_translated" = "1" ]; then
+      printf 'arm64'
+      return
+    fi
+  fi
   _uname=$(uname -m 2>/dev/null || printf 'unknown')
   normalize_arch "$_uname"
 }
@@ -93,6 +107,8 @@ require_curl() {
 VERSION="${COMMON_HARNESS_RELEASE_VERSION:-}"
 API_URL="${COMMON_HARNESS_RELEASE_API_URL:-$DEFAULT_API_URL}"
 DOWNLOAD_BASE="${COMMON_HARNESS_RELEASE_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
+LATEST_URL="${COMMON_HARNESS_LATEST_URL:-$DEFAULT_LATEST_URL}"
+MIRROR_PREFIX="${COMMON_HARNESS_RELEASE_MIRROR_PREFIX:-$DEFAULT_MIRROR_PREFIX}"
 PREFIX="${PREFIX:-${HOME:-.}/.local}"
 CONFIG_DIR="${COMMON_HARNESS_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-.}/.config}/common-harness}"
 OS_OPTION="${COMMON_HARNESS_OS:-}"
@@ -137,6 +153,11 @@ while [ $# -gt 0 ]; do
       API_URL=$2
       shift 2
       ;;
+    --latest-url)
+      [ $# -ge 2 ] || die "--latest-url needs a URL"
+      LATEST_URL=$2
+      shift 2
+      ;;
     --no-config)
       NO_CONFIG=1
       shift
@@ -174,24 +195,143 @@ case "$PLATFORM_OS" in
     ;;
 esac
 
-if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
-  require_curl
-  log "Looking up the latest Common Harness release..."
-  RELEASE_JSON=$(curl --fail --silent --show-error --location \
+PLATFORM="$PLATFORM_OS-$PLATFORM_ARCH"
+case "$PLATFORM" in
+  linux-x86_64|linux-arm64|linux-x86|linux-arm|linux-ppc64le|linux-riscv64|linux-loongarch64|macos-x86_64|macos-arm64) ;;
+  *)
+    die "Unsupported platform $PLATFORM. Supported platforms: linux-x86_64, linux-arm64, linux-x86, linux-arm, linux-ppc64le, linux-riscv64, linux-loongarch64, macos-x86_64, macos-arm64."
+    ;;
+esac
+
+log "Detected OS:   $PLATFORM_OS"
+log "Detected arch: $PLATFORM_ARCH"
+if [ "$PLATFORM_OS" = "macos" ] && [ "$PLATFORM_ARCH" = "x86_64" ]; then
+  log "Warning: $INTEL_MAC_WARNING"
+fi
+
+mirror_url() {
+  _url=$1
+  [ -n "${MIRROR_PREFIX:-}" ] || return 0
+  case "${MIRROR_PREFIX:-}" in
+    off|none|0) return 0 ;;
+  esac
+  case "$_url" in
+    https://github.com/*|https://api.github.com/*|https://objects.githubusercontent.com/*)
+      printf '%s%s\n' "${MIRROR_PREFIX%/}/" "$_url"
+      ;;
+  esac
+}
+
+lookup_latest_via_api() {
+  _url=$1
+  _response=$(curl --fail --silent --show-error --location \
       --connect-timeout 20 --max-time 45 \
       --header 'Accept: application/vnd.github+json' \
       --header 'User-Agent: common-harness-installer' \
-      "$API_URL") || die "Could not fetch the latest release from $API_URL"
-  VERSION=$(printf '%s\n' "$RELEASE_JSON" \
+      "$_url" 2>/dev/null) || return 1
+  _tag=$(printf '%s\n' "$_response" \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | head -n 1 \
-    | sed 's/^[vV]//')
-  [ -n "$VERSION" ] || die "Could not read tag_name from the GitHub release API response."
+    | head -n 1)
+  [ -n "$_tag" ] || return 1
+  _version=$(printf '%s' "$_tag" | sed 's/^[vV]//')
+  case "$_version" in
+    [0-9]*) printf '%s\n' "$_version"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+lookup_latest_via_url() {
+  _url=$1
+  [ -n "$_url" ] || return 1
+  case "$_url" in
+    *\?*) _fetch_url="$_url&ts=$(date +%s)" ;;
+    *) _fetch_url="$_url?ts=$(date +%s)" ;;
+  esac
+  _response=$(curl --fail --silent --show-error --location \
+      --connect-timeout 20 --max-time 30 \
+      --header 'Cache-Control: no-cache' \
+      --header 'User-Agent: common-harness-installer' \
+      "$_fetch_url" 2>/dev/null) || return 1
+  _tag=$(printf '%s\n' "$_response" | head -n 1 | tr -d '[:space:]' | sed 's/^[vV]//')
+  case "$_tag" in
+    [0-9]*) printf '%s\n' "$_tag"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+lookup_latest_via_redirect() {
+  _release_url="https://github.com/$REPO/releases/latest"
+  for _candidate in "$_release_url" "$(mirror_url "$_release_url")"; do
+    [ -n "$_candidate" ] || continue
+    _effective=$(curl --fail --silent --show-error --location --head \
+        --connect-timeout 20 --max-time 45 \
+        --output /dev/null --write-out '%{url_effective}' \
+        --header 'User-Agent: common-harness-installer' \
+        "$_candidate" 2>/dev/null) || continue
+    _tag=${_effective##*/}
+    case "$_tag" in
+      v[0-9]*|V[0-9]*) printf '%s\n' "$_tag" | sed 's/^[vV]//'; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+lookup_latest_via_gh() {
+  command -v gh >/dev/null 2>&1 || return 1
+  _tag=$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null) || return 1
+  _version=$(printf '%s' "$_tag" | sed 's/^[vV]//')
+  case "$_version" in
+    [0-9]*) printf '%s\n' "$_version"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+download_file() {
+  _url=$1
+  _dest=$2
+  _max_time=${3:-300}
+  if curl --fail --silent --show-error --location --retry 2 \
+      --connect-timeout 20 --max-time "$_max_time" \
+      --output "$_dest" "$_url"; then
+    return 0
+  fi
+  _mirrored=$(mirror_url "$_url")
+  if [ -n "$_mirrored" ] && [ "$_mirrored" != "$_url" ]; then
+    log "Direct download failed; retrying via mirror: $_mirrored" >&2
+    rm -f "$_dest"
+    if curl --fail --silent --show-error --location --retry 2 \
+        --connect-timeout 20 --max-time "$_max_time" \
+        --output "$_dest" "$_mirrored"; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
+  require_curl
+  log "Looking up the latest Common Harness release..."
+  if ! VERSION=$(lookup_latest_via_api "$API_URL"); then
+    VERSION=""
+    log "warning: could not fetch latest release metadata from GitHub API; trying fallback sources..." >&2
+    _mirrored_api=$(mirror_url "$API_URL")
+    if [ -n "$_mirrored_api" ]; then
+      VERSION=$(lookup_latest_via_api "$_mirrored_api" || true)
+    fi
+    if [ -z "$VERSION" ]; then
+      VERSION=$(lookup_latest_via_url "$LATEST_URL" || true)
+    fi
+    if [ -z "$VERSION" ]; then
+      VERSION=$(lookup_latest_via_redirect || true)
+    fi
+    if [ -z "$VERSION" ]; then
+      VERSION=$(lookup_latest_via_gh || true)
+    fi
+  fi
+  [ -n "$VERSION" ] || die "Could not find the latest release from API, mirror, $LATEST_URL, redirect, or gh. Pass --version VER to install a specific release."
 else
   VERSION=$(printf '%s' "$VERSION" | sed 's/^[vV]//')
 fi
-
-PLATFORM="$PLATFORM_OS-$PLATFORM_ARCH"
 TAG="v$VERSION"
 ASSET="common-harness-$VERSION-$PLATFORM.tar.gz"
 URL="${DOWNLOAD_BASE%/}/$TAG/$ASSET"
@@ -221,15 +361,12 @@ trap cleanup EXIT HUP INT TERM
 
 ARCHIVE="$TMP_DIR/$ASSET"
 log "Downloading $URL ..."
-if ! curl --fail --silent --show-error --location --retry 2 \
-    --connect-timeout 20 --max-time 300 \
-    --output "$ARCHIVE" "$URL"; then
+if ! download_file "$URL" "$ARCHIVE" 300; then
   die "Download failed. Make sure a pre-built binary exists for $PLATFORM in $TAG, or build from source with scripts/build.sh. Release page: https://github.com/$REPO/releases/tag/$TAG"
 fi
 
 CHECKSUM_FILE="$TMP_DIR/SHA256SUMS"
-if curl --fail --silent --show-error --location --connect-timeout 15 --max-time 30 \
-    --output "$CHECKSUM_FILE" "$CHECKSUM_URL" 2>/dev/null; then
+if download_file "$CHECKSUM_URL" "$CHECKSUM_FILE" 30 2>/dev/null; then
   EXPECTED=$(awk -v asset="$ASSET" '
     {
       name = $2

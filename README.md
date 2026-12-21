@@ -2,7 +2,7 @@
 
 # Common Harness
 
-**Common Harness v0.0.5-patch4 - TALOS** is a coding-agent harness written in
+**Common Harness v0.0.5-patch5 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
@@ -52,6 +52,25 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5-patch5 (TALOS)
+
+- Installer latest-release lookup no longer depends on a single GitHub API
+  request: both installers try the release API, a `gh-proxy.com` mirror of the
+  API, the static GitHub Pages `/latest` version file, the
+  `releases/latest` redirect, and `gh release view` in order.
+- Both installers detect host OS and hardware architecture explicitly
+  (including Apple Silicon under Rosetta via `sysctl hw.optional.arm64`,
+  Windows `PROCESSOR_ARCHITEW6432`/`RuntimeInformation`, and `uname`), select
+  the matching release asset, and report unsupported platforms clearly.
+- Intel Mac (`macos-x86_64`) users see a maintenance notice before
+  installation: experimental maintenance for this package ends in April 2027.
+- Archive and `SHA256SUMS` downloads retry through a configurable mirror
+  (`COMMON_HARNESS_RELEASE_MIRROR_PREFIX`, default `https://gh-proxy.com/`)
+  when direct `github.com` downloads fail.
+- GitHub Pages now publishes `/latest` (derived from `+version+`) for installer
+  fallback; currency conversion rates were updated (`CNY 6.7`, `EUR 0.94`,
+  `GBP 0.78`).
 
 ### What's new in v0.0.5-patch4 (TALOS)
 
@@ -239,7 +258,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.5-patch4 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5-patch5 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -249,21 +268,26 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.5-patch4 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5-patch5 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
 `scripts/install-release.sh` and `scripts/install-release.ps1`. Both release
-installers detect the host OS/CPU architecture, resolve the latest stable
-GitHub release when `--version`/`-Version` is omitted, download the matching
-asset, verify `SHA256SUMS` when available, install `cm`/`cm.exe`, and copy the
-packaged `settings.json` and `skills/` only when those files do not already
-exist. Pre-releases are not returned by GitHub's "latest" endpoint, so pass
-their exact version (for example `0.0.3-rc2`). Use
-`--dry-run`/`-DryRun` to inspect the detected platform and URL without
-downloading. Supported overrides include prefix, config directory, OS/arch,
-release API URL, and download base URL (environment variables are documented
-in the script help).
+installers detect the host OS and hardware CPU architecture, resolve the latest
+stable GitHub release when `--version`/`-Version` is omitted (API, mirror,
+GitHub Pages `/latest`, `releases/latest` redirect, and `gh` fallbacks),
+download the matching asset (retrying via `https://gh-proxy.com/` when direct
+GitHub download fails), verify `SHA256SUMS` when available, install
+`cm`/`cm.exe`, and copy the packaged `settings.json` and `skills/` only when
+those files do not already exist. On an Intel Mac (`macos-x86_64`) the
+installer prints the April 2027 experimental-maintenance notice before
+installation; Apple Silicon Macs and Rosetta shells resolve `macos-arm64`.
+Pre-releases are not returned by GitHub's "latest" endpoint, so pass their
+exact version (for example `0.0.3-rc2`). Use `--dry-run`/`-DryRun` to inspect
+the detected platform and URL without downloading. Supported overrides include
+prefix, config directory, OS/arch, release API URL, latest-version URL,
+mirror prefix, and download base URL (environment variables are documented in
+the script help).
 
 Default install locations:
 
@@ -294,7 +318,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.5-patch4 - TALOS
+./dist/cm --version           # Common Harness v0.0.5-patch5 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
