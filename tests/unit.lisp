@@ -684,14 +684,14 @@ SECRET_SKILL_TOKEN
                    "GBP cost format")
       (check-equal "$1.000000" (format-usd-cost 1.0d0 "USD")
                    "USD conversion")
-      (check-equal "¥7.250000" (format-usd-cost 1.0d0 "CNY")
+      (check-equal "¥6.700000" (format-usd-cost 1.0d0 "CNY")
                    "CNY conversion")
-      (check-equal "€0.920000" (format-usd-cost 1.0d0 "EUR")
+      (check-equal "€0.940000" (format-usd-cost 1.0d0 "EUR")
                    "EUR conversion")
-      (check-equal "£0.790000" (format-usd-cost 1.0d0 "GBP")
+      (check-equal "£0.780000" (format-usd-cost 1.0d0 "GBP")
                    "GBP conversion")
       (setf (settings-currency settings) "CNY")
-      (ok (search "¥0.089175" (ui-status-line ui))
+      (ok (search "¥0.082410" (ui-status-line ui))
           "status line shows cost in selected currency")
       (setf (settings-currency settings) "USD")
       (let ((ui2 (make-ui (load-settings
@@ -1962,14 +1962,14 @@ SECRET_SKILL_TOKEN
                            "base_url" "http://127.0.0.1:9/v1"
                            "model" "cny-model"
                            "api_key_required" :false
-                           "pricing" (jobj "input" 7.25 "output" 14.5
+                           "pricing" (jobj "input" 6.7 "output" 13.4
                                            "currency" "CNY")
                            "model_pricing"
                            (jobj "eur-model"
-                                 (jobj "input" 0.92 "output" 1.84
+                                 (jobj "input" 0.94 "output" 1.88
                                        "currency" "EUR")
                                  "gbp-model"
-                                 (jobj "input" 0.79 "output" 1.58
+                                 (jobj "input" 0.78 "output" 1.56
                                        "currency" "GBP")))))))
     (write-json-file path raw)
     (let* ((settings (load-settings :settings-path path))

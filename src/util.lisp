@@ -99,9 +99,9 @@
 
 (defparameter *currency-rates-per-usd*
   '(("USD" . 1.0d0)
-    ("CNY" . 7.25d0)
-    ("EUR" . 0.92d0)
-    ("GBP" . 0.79d0)))
+    ("CNY" . 6.7d0)
+    ("EUR" . 0.94d0)
+    ("GBP" . 0.78d0)))
 
 (defun parse-currency-code (value)
   "Return the canonical uppercase currency code, or NIL when unsupported."
