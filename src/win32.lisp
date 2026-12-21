@@ -93,6 +93,11 @@
     (handle sb-alien:system-area-pointer)
     (mode sb-alien:unsigned-int))
 
+  (sb-alien:define-alien-routine ("SetCurrentDirectoryW"
+                                  win32-set-current-directory-w)
+      sb-alien:int
+    (path (* sb-alien:unsigned-short)))
+
   (sb-alien:load-shared-object "user32.dll")
 
   (defconstant +win-cf-unicodetext+ 13)
@@ -528,6 +533,31 @@ is ready. Waits up to TIMEOUT seconds (0 = poll only)."
                      (push (+ #xD800 (ash offset -10)) units)
                      (push (+ #xDC00 (logand offset #x3FF)) units))))
       (nreverse units)))
+
+  (defun windows-set-current-directory (directory)
+    "Change the process working directory via kernel32 SetCurrentDirectoryW."
+    (let* ((path (uiop:native-namestring
+                  (uiop:ensure-directory-pathname directory)))
+           (units (windows-string-to-utf16-units path))
+           (length (length units))
+           (buffer (sb-alien:make-alien sb-alien:unsigned-short (1+ length))))
+      (unwind-protect
+           (progn
+             (loop for index below length
+                   for unit in units
+                   do (setf (sb-alien:deref buffer index) unit))
+             (setf (sb-alien:deref buffer length) 0)
+             (not (zerop (win32-set-current-directory-w buffer))))
+        (sb-alien:free-alien buffer))))
+
+  (defun change-process-directory (directory)
+    "Change the process working directory without loading SB-POSIX.
+    Standalone Windows executables do not ship SBCL contribs, so UIOP:CHDIR
+    would fail with a missing SB-POSIX module at runtime."
+    (unless (windows-set-current-directory directory)
+      (error 'common-harness-error
+             :message (format nil "Cannot change workspace directory to ~A."
+                              directory))))
 
   (defun windows-utf16-units-to-string (units)
     (with-output-to-string (out)

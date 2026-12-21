@@ -2,7 +2,7 @@
 
 # Common Harness
 
-**Common Harness v0.0.5-patch2 - TALOS** is a coding-agent harness written in
+**Common Harness v0.0.5-patch3 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
@@ -54,6 +54,14 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5-patch3 (TALOS)
+
+- Fixed `!cd` / `!chdir` / `!Set-Location` failing in standalone Windows
+  executables with `Don't know how to REQUIRE SB-POSIX`: workspace directory
+  changes now call the Win32 `SetCurrentDirectoryW` API directly instead of
+  UIOP's `chdir`, which lazily requires SBCL contribs not bundled with release
+  binaries.
 
 ### What's new in v0.0.5-patch2 (TALOS)
 
@@ -214,7 +222,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.5-patch2 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5-patch3 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -224,7 +232,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.5-patch2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5-patch3 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -269,7 +277,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.5-patch2 - TALOS
+./dist/cm --version           # Common Harness v0.0.5-patch3 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...

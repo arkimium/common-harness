@@ -2856,8 +2856,13 @@ SECRET_SKILL_TOKEN
     (ensure-directories-exist sub)
     (unwind-protect
          (progn
-           (uiop:chdir work)
-           (run-bang-command runtime "!cd sub")
+           (let ((before (find-package "SB-POSIX")))
+             (change-process-directory work)
+             (ok (eq before (find-package "SB-POSIX"))
+                 "workspace change does not require SB-POSIX")
+             (run-bang-command runtime "!cd sub")
+             (ok (eq before (find-package "SB-POSIX"))
+                 "!cd does not require SB-POSIX"))
            (ok (equal (canonical-path-key sub)
                       (canonical-path-key (uiop:getcwd)))
                "!cd changes harness workspace")
@@ -2865,7 +2870,7 @@ SECRET_SKILL_TOKEN
            (ok (equal (canonical-path-key work)
                       (canonical-path-key (uiop:getcwd)))
                "!cd - returns to previous workspace"))
-      (uiop:chdir original)))
+      (change-process-directory original)))
   ;; Project language detection
   (let* ((node-go (merge-pathnames "proj-node-go/" root))
          (python (merge-pathnames "proj-python/" root))

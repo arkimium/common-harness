@@ -181,6 +181,11 @@ and PATH separators."
 (defun posix-shell-arguments (command)
   (list "/bin/sh" "-c" command))
 
+#-(and sbcl win32)
+(defun change-process-directory (directory)
+  "Change the process working directory to DIRECTORY."
+  (uiop:chdir directory))
+
 (defun shell-command-arguments (command &key transport)
   "Return argv for running COMMAND through the configured shell transport.
 TRANSPORT is auto (default), posix, powershell, or cmd."

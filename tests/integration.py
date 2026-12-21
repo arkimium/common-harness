@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.5-patch2 - TALOS"
+RELEASE_NAME = "Common Harness v0.0.5-patch3 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -1930,8 +1930,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5-patch2",
-        "name": "Common Harness v0.0.5-patch2 - TALOS",
+        "tag_name": "v0.0.5-patch3",
+        "name": "Common Harness v0.0.5-patch3 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,

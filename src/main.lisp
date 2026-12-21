@@ -2124,7 +2124,7 @@ the workspace header and background git/toolchain probe."
   (let* ((ui (runtime-ui runtime))
          (current (uiop:getcwd))
          (directory (resolve-workspace-directory target)))
-    (uiop:chdir directory)
+    (change-process-directory directory)
     (setf *previous-workspace-directory* current
           (ui-env-versions-cache ui) :unset
           (ui-env-versions-key ui) nil)
