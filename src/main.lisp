@@ -163,6 +163,15 @@
   restart-file
   always-allowed)
 
+(defun runtime-session-title (runtime)
+  "Return the display title for the current session/dialog."
+  (let ((name (runtime-session-name runtime)))
+    (if (and (stringp name) (not (string-empty-p name)))
+        name
+        (let* ((index (or (runtime-current-dialog-index runtime) 0))
+               (dialog (nth index (runtime-dialogs runtime))))
+          (or (and dialog (dialog-name dialog)) "dialog 1")))))
+
 (defun runtime-display-cost (runtime)
   (let ((tokens (+ (or (runtime-total-input-tokens runtime) 0)
                    (or (runtime-total-output-tokens runtime) 0))))
@@ -198,7 +207,8 @@
 (defun refresh-ui-status (runtime)
   (let ((ui (runtime-ui runtime)))
     (when ui
-      (setf (ui-context-used ui)
+      (setf (ui-session-title ui) (runtime-session-title runtime)
+            (ui-context-used ui)
             (if (runtime-usage-reset-p runtime)
                 0
                 (estimate-context-tokens (runtime-system runtime)
@@ -294,6 +304,41 @@
       (ui-clear-transcript ui)
       (ui-banner ui (runtime-skills runtime)))))
 
+(defun maybe-cleanup-expired-sessions (settings)
+  "Delete saved sessions past the configured retention window, if enabled."
+  (when (plusp (settings-session-retention-days settings))
+    (ignore-errors (cleanup-expired-sessions settings))))
+
+(defun runtime-session-sidebar-entries (runtime)
+  "Build the Session column entries: active/current session first, then saved
+conversations ordered by most recently updated."
+  (let* ((settings (runtime-settings runtime))
+         (session-name (runtime-session-name runtime))
+         (entries
+           (list (list :name (runtime-session-title runtime)
+                       :active t
+                       :message-count (length (runtime-messages runtime)))))
+         (saved (progn
+                  (maybe-cleanup-expired-sessions settings)
+                  (handler-case (list-sessions settings) (error () nil)))))
+    (dolist (summary saved)
+      (unless (and session-name
+                   (string= session-name (session-summary-name summary)))
+        (push (list :name (session-summary-name summary)
+                    :active nil
+                    :message-count (session-summary-message-count summary)
+                    :updated (session-summary-updated summary))
+              entries)))
+    (nreverse entries)))
+
+(defun refresh-session-sidebar (runtime)
+  "Update the header session title and cached Session column entries."
+  (let ((ui (runtime-ui runtime)))
+    (when ui
+      (setf (ui-session-title ui) (runtime-session-title runtime)
+            (ui-session-sidebar-entries ui)
+            (runtime-session-sidebar-entries runtime)))))
+
 ;;;; Turn watcher for ESC interrupt and F5 retry
 
 (defun watcher-read-char (seconds)
@@ -356,7 +401,9 @@
                              (setf next-title-frame
                                    (+ now (round (* 0.14
                                                     internal-time-units-per-second))))
-                             (ui-animate-title ui)))
+                             (ui-animate-title ui)
+                             (when (ui-session-sidebar-visible-p ui)
+                               (ui-render ui))))
                          (sleep 0.02)))
               :name "common-harness-input-watcher")))
       (list :thread thread :stop-cell stop-cell))
@@ -418,6 +465,9 @@
                                 :dialogs (list (new-dialog "dialog 1"))
                                 :current-dialog-index 0
                                 :history history)))
+    (maybe-cleanup-expired-sessions settings)
+    (setf (ui-session-refresh-fn ui)
+          (lambda () (refresh-session-sidebar runtime)))
     (when (cli-resume-file cli)
       (let ((path (expand-path (cli-resume-file cli))))
         (when (probe-file path)
@@ -429,9 +479,10 @@
                   (and (stringp stored-name)
                        (not (string-empty-p stored-name))
                        stored-name))
-            (sync-current-dialog runtime)
-            (ignore-errors (delete-file path))))))
+             (sync-current-dialog runtime)
+             (ignore-errors (delete-file path))))))
     (ui-set-history ui history)
+    (refresh-session-sidebar runtime)
     (dolist (warning warnings)
       (ui-warning ui "~A" warning))
     (refresh-ui-status runtime)
@@ -480,6 +531,7 @@
                    (error (condition)
                      (ui-warning ui "Could not auto-save session ~A: ~A"
                                  (runtime-session-name runtime) condition))))
+               (refresh-session-sidebar runtime)
                (refresh-ui-status runtime)
                (when (and (stringp last-text)
                           (string= (agent-profile-name (settings-agent settings))
@@ -666,6 +718,7 @@
                   (and tools (format nil "~{~A~^, ~}" tools)))))))
 
 (defun show-session-list (ui settings current-name)
+  (maybe-cleanup-expired-sessions settings)
   (let ((sessions (list-sessions settings)))
     (if sessions
         (progn
@@ -773,6 +826,13 @@
        (let ((result (set-settings-option settings key value)))
          (refresh-ui-status runtime)
          (format nil "Compression max tokens: ~D" result)))
+      ((string= key "session_retention_days")
+       (let ((days (set-settings-option settings key value)))
+         (cleanup-expired-sessions settings)
+         (refresh-session-sidebar runtime)
+         (refresh-ui-status runtime)
+         (format nil "Session retention: ~D day~:P~:[~; (auto-delete disabled)~]"
+                 days (zerop days))))
       ((member key
                '("theme" "currency" "dialog_style" "auto_compaction"
                  "compression" "context_compression" "compression_mode"
@@ -823,7 +883,7 @@
                     (settings-option-display settings key))))))
       (t
        (error 'common-harness-error
-              :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, compute_speed, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, currency, dialog_style, auto_compaction, compression, compression_threshold, compression_keep_turns, compression_max_tokens, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history."
+               :message (format nil "Unknown setting ~S. Keys: provider, model, agent, thinking, compute_speed, context_length, permissions, max_steps, max_tokens, temperature, identity.user, identity.assistant, color, theme, currency, dialog_style, auto_compaction, compression, compression_threshold, compression_keep_turns, compression_max_tokens, notices, warnings, hide_thinking, http_idle_timeout, session_sharing, session_retention_days, transport, steering_mode, follow_up_mode, terminal_progress, permission_mode, prompt_history."
                                key-text))))))
 
 (defun recompute-ui-after-settings (runtime key)
@@ -1032,6 +1092,8 @@ only after confirmation."
              "Seconds of network idle before a provider request is aborted.")
        (spec "session_sharing" "Session sharing" :boolean
              "Allow /session share to export a shareable transcript.")
+       (spec "session_retention_days" "Session retention days" :integer
+             "Auto-delete saved sessions older than this many days (0 disables).")
        (spec "transport" "Transport" :choice
              "Shell transport for bash and ! commands."
              :options '("auto" "posix" "powershell" "cmd"))
@@ -1833,7 +1895,18 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                   (ui-info ui "Current session: ~A · ~D message~:P · ~A"
                            (or (runtime-session-name runtime) "(unnamed)")
                            (length (runtime-messages runtime))
-                           (uiop:native-namestring (settings-sessions-dir settings))))
+                           (uiop:native-namestring (settings-sessions-dir settings)))
+                  (show-session-list ui settings (runtime-session-name runtime)))
+                 ((string= sub "list")
+                  (show-session-list ui settings (runtime-session-name runtime)))
+                 ((string= sub "cleanup")
+                  (let ((removed (cleanup-expired-sessions settings)))
+                    (refresh-session-sidebar runtime)
+                    (refresh-ui-status runtime)
+                    (ui-info ui "Removed ~D expired session file~:P (retention: ~D day~:P~:[~; (auto-delete disabled)~])."
+                             removed
+                             (settings-session-retention-days settings)
+                             (zerop (settings-session-retention-days settings)))))
                  ((string= sub "new")
                   (setf (runtime-messages runtime) nil
                         (runtime-always-allowed runtime) nil)
@@ -1841,9 +1914,15 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                   (if (string-empty-p rest)
                       (progn
                         (setf (runtime-session-name runtime) nil)
+                        (sync-current-dialog runtime)
+                        (refresh-session-sidebar runtime)
+                        (refresh-ui-status runtime)
                         (ui-info ui "Conversation cleared."))
                       (let ((name (validate-session-name rest)))
                         (setf (runtime-session-name runtime) name)
+                        (sync-current-dialog runtime)
+                        (refresh-session-sidebar runtime)
+                        (refresh-ui-status runtime)
                         (ui-info ui "Started new session ~A." name))))
                  ((string= sub "save")
                   (let ((name (if (string-empty-p rest)
@@ -1854,6 +1933,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                     (let ((path (save-session settings name (runtime-messages runtime))))
                       (setf (runtime-session-name runtime) name)
                       (sync-current-dialog runtime)
+                      (refresh-session-sidebar runtime)
+                      (refresh-ui-status runtime)
                       (ui-info ui "Saved session ~A (~D message~:P) to ~A."
                                name
                                (length (runtime-messages runtime))
@@ -1869,6 +1950,8 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                     (sync-current-dialog runtime)
                     (refresh-system-prompt runtime)
                     (reset-dialog-view runtime)
+                    (refresh-session-sidebar runtime)
+                    (refresh-ui-status runtime)
                     (ui-info ui "Loaded session ~A (~D message~:P)."
                              (loaded-session-name loaded)
                              (length (runtime-messages runtime)))))
@@ -1894,7 +1977,10 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                   (delete-session settings rest)
                   (when (and (runtime-session-name runtime)
                              (string= (runtime-session-name runtime) rest))
-                    (setf (runtime-session-name runtime) nil))
+                    (setf (runtime-session-name runtime) nil)
+                    (sync-current-dialog runtime))
+                  (refresh-session-sidebar runtime)
+                  (refresh-ui-status runtime)
                   (ui-info ui "Deleted session ~A." rest))
                  ((string= sub "rename")
                   (when (string-empty-p rest)
@@ -1914,10 +2000,12 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                         (delete-session settings old-name))
                       (setf (runtime-session-name runtime) new-name)
                       (sync-current-dialog runtime)
+                      (refresh-session-sidebar runtime)
+                      (refresh-ui-status runtime)
                       (ui-info ui "Renamed session ~A to ~A." old-name new-name))))
                  (t
                   (error 'common-harness-error
-                         :message "Use /session [new|save|load|delete|rename|share] ...")))))
+                         :message "Use /session [list|new|save|load|delete|rename|share|cleanup] ...")))))
            nil)
           ((string= command "new")
            (sync-current-dialog runtime)
@@ -1934,6 +2022,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                    (runtime-always-allowed runtime) nil)
              (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
+             (refresh-session-sidebar runtime)
              (refresh-ui-status runtime)
              (ui-info ui "Started new dialog ~A." name))
            nil)
@@ -1947,6 +2036,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            (reset-runtime-usage runtime)
            (sync-current-dialog runtime)
            (reset-dialog-view runtime)
+           (refresh-session-sidebar runtime)
            (refresh-ui-status runtime)
            (ui-info ui "Dialog cleaned.")
            nil)
@@ -1959,6 +2049,7 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                   (runtime-always-allowed runtime) nil)
             (reset-runtime-usage runtime)
              (reset-dialog-view runtime)
+             (refresh-session-sidebar runtime)
              (refresh-ui-status runtime)
              (ui-info ui "Cleared all dialogs (~D saved session file~:P removed)."
                       removed))

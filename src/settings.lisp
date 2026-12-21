@@ -1,8 +1,8 @@
 (in-package #:common-harness)
 
-(defparameter +version+ "0.0.5-patch3")
-(defparameter +release-name+ "Common Harness v0.0.5-patch3 - TALOS")
-(defparameter *user-agent* "common-harness/0.0.5-patch3")
+(defparameter +version+ "0.0.5-patch4")
+(defparameter +release-name+ "Common Harness v0.0.5-patch4 - TALOS")
+(defparameter *user-agent* "common-harness/0.0.5-patch4")
 
 ;;;; Provider catalog
 
@@ -724,6 +724,7 @@
   hide-thinking
   http-idle-timeout
   session-sharing
+  session-retention-days
   transport
   steering-mode
   follow-up-mode
@@ -787,6 +788,7 @@
         "hide_thinking" :false
         "http_idle_timeout" 120
         "session_sharing" :false
+        "session_retention_days" 30
         "transport" "auto"
         "steering_mode" "interrupt"
         "follow_up_mode" "auto"
@@ -1272,6 +1274,8 @@
                        (raw-integer-option raw "http_idle_timeout" 120 1 3600))
                      (session-sharing
                        (raw-boolean-option raw "session_sharing" nil "session_sharing"))
+                     (session-retention-days
+                       (raw-integer-option raw "session_retention_days" 30 0 36500))
                      (transport
                        (normalize-transport
                         (raw-string-option raw "transport" "auto" "transport")))
@@ -1342,6 +1346,7 @@
                          :hide-thinking hide-thinking
                          :http-idle-timeout http-idle-timeout
                          :session-sharing session-sharing
+                         :session-retention-days session-retention-days
                          :transport transport
                          :steering-mode steering-mode
                          :follow-up-mode follow-up-mode
@@ -1550,6 +1555,14 @@ Returns the normalized value."
            (setf (settings-http-idle-timeout settings) timeout)
            (persist "http_idle_timeout" timeout)
            timeout))
+        ((string= normalized-key "session_retention_days")
+         (let ((days (parse-setting-integer value "Session retention days")))
+           (unless (<= 0 days 36500)
+             (error 'settings-error
+                    :message "Session retention days must be between 0 and 36500 (0 disables auto-deletion)."))
+           (setf (settings-session-retention-days settings) days)
+           (persist "session_retention_days" days)
+           days))
         ((string= normalized-key "permission_mode")
          (let ((mode (select-settings-permissions
                       settings (format nil "~A" value))))
@@ -1650,6 +1663,8 @@ Returns the normalized value."
       ((string= normalized-key "hide_thinking") (settings-hide-thinking settings))
       ((string= normalized-key "http_idle_timeout") (settings-http-idle-timeout settings))
       ((string= normalized-key "session_sharing") (settings-session-sharing settings))
+      ((string= normalized-key "session_retention_days")
+       (settings-session-retention-days settings))
       ((string= normalized-key "transport") (settings-transport settings))
       ((string= normalized-key "steering_mode") (settings-steering-mode settings))
       ((string= normalized-key "follow_up_mode") (settings-follow-up-mode settings))
@@ -1779,7 +1794,7 @@ Returns the normalized value."
           (settings-thinking settings)))
 
 (defun settings-description (settings)
-  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%compute_speed: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%currency: ~A~%dialog_style: ~A~%auto_compaction: ~:[off~;on~]~%compression: ~A~%compression_threshold: ~D%~%compression_keep_turns: ~D~%compression_max_tokens: ~D~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
+  (format nil "~A~%~A~%identity: ~A (user) / ~A (assistant)~%provider: ~A~%model: ~A~%agent: ~A — ~A~%thinking: ~A~%compute_speed: ~A~%context_length: ~D~%permissions: ~A~%theme: ~A~%currency: ~A~%dialog_style: ~A~%auto_compaction: ~:[off~;on~]~%compression: ~A~%compression_threshold: ~D%~%compression_keep_turns: ~D~%compression_max_tokens: ~D~%notices: ~:[off~;on~]~%warnings: ~:[off~;on~]~%hide_thinking: ~:[off~;on~]~%http_idle_timeout: ~Ds~%session_sharing: ~:[off~;on~]~%session_retention_days: ~D~%transport: ~A~%steering_mode: ~A~%follow_up_mode: ~A~%terminal_progress: ~:[off~;on~]~%prompt_history: ~:[off~;on~]~%settings: ~A~%credentials: ~A~%sessions: ~A~%skills: ~{~A~^, ~}~%agent limits: max_steps=~D max_tokens=~D temperature=~A~%tools: timeout=~Ds max_output_chars=~D"
           (settings-workspace-line)
           (settings-model-line settings)
           (settings-identity-user settings)
@@ -1805,6 +1820,7 @@ Returns the normalized value."
           (settings-hide-thinking settings)
           (settings-http-idle-timeout settings)
           (settings-session-sharing settings)
+          (settings-session-retention-days settings)
           (settings-transport settings)
           (settings-steering-mode settings)
           (settings-follow-up-mode settings)

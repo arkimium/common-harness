@@ -223,3 +223,56 @@
              :message (format nil "Session ~A does not exist." name)))
     (delete-file path)
     path))
+
+;;;; Session retention management
+
+(defun parse-iso-timestamp (text)
+  "Parse a YYYY-MM-DD HH:MM:SS local timestamp into a universal time, or NIL."
+  (when (stringp text)
+    (let ((trimmed (trim-string text)))
+      (when (and (>= (length trimmed) 19)
+                 (char= (char trimmed 4) #\-)
+                 (char= (char trimmed 7) #\-)
+                 (char= (char trimmed 10) #\Space)
+                 (char= (char trimmed 13) #\:)
+                 (char= (char trimmed 16) #\:))
+        (handler-case
+            (encode-universal-time
+             (parse-integer trimmed :start 17 :end 19)
+             (parse-integer trimmed :start 14 :end 16)
+             (parse-integer trimmed :start 11 :end 13)
+             (parse-integer trimmed :start 8 :end 10)
+             (parse-integer trimmed :start 5 :end 7)
+             (parse-integer trimmed :start 0 :end 4))
+          (error () nil))))))
+
+(defun session-updated-universal-time (path document)
+  "Return the session document's update time, falling back to file mtime."
+  (let ((stored (jget document "updated")))
+    (or (and (stringp stored) (parse-iso-timestamp stored))
+        (ignore-errors (file-write-date path)))))
+
+(defun cleanup-expired-sessions (settings &key retention-days
+                                              (now (get-universal-time)))
+  "Delete session files older than RETENTION-DAYS (default from settings).
+A retention of 0 disables automatic deletion. Returns the number deleted."
+  (let* ((days (if retention-days
+                   retention-days
+                   (settings-session-retention-days settings)))
+         (directory (uiop:ensure-directory-pathname
+                     (settings-sessions-dir settings)))
+         (max-age (* (max 0 days) 86400))
+         (removed 0))
+    (when (and (plusp days)
+               (uiop:directory-exists-p directory))
+      (dolist (path (uiop:directory-files directory))
+        (when (string-suffix-p ".json" (file-namestring path) :test #'char-equal)
+          (handler-case
+              (let* ((document (read-session-document path))
+                     (updated (session-updated-universal-time path document)))
+                (when (and updated
+                           (> (- now updated) max-age))
+                  (delete-file path)
+                  (incf removed)))
+            (error () nil)))))
+    removed))

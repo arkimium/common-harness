@@ -84,6 +84,10 @@
   env-probe-started-p
   env-probe-time
   agent-change-fn
+  session-title
+  session-sidebar-visible-p
+  session-sidebar-entries
+  session-refresh-fn
   selection-start-row
   selection-start-col
   selection-end-row
@@ -157,6 +161,10 @@
            :env-probe-started-p nil
            :env-probe-time nil
            :agent-change-fn nil
+           :session-title "(unsaved)"
+           :session-sidebar-visible-p nil
+           :session-sidebar-entries nil
+           :session-refresh-fn nil
            :selection-start-row nil
            :selection-start-col nil
            :selection-end-row nil
@@ -171,6 +179,7 @@
 (defparameter *terminal-title-running* ">_Common Harness | Initiate Agent Session...")
 (defparameter *terminal-title-done* ">_Common Harness | Mission Accomplished.")
 (defparameter *terminal-title-frames* '(" [|]" " [/]" " [-]" " [\\]"))
+(defparameter *session-sidebar-frames* '("|" "/" "-" "\\"))
 
 (defun ui-title-output-enabled-p (ui)
   (let ((stream (ui-stream ui)))
@@ -864,7 +873,7 @@ ASCII boxes while assistant replies use rounded boxes."
       (t "No skills loaded"))))
 
 (defun ui-help-hint-line ()
-  "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit")
+  "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · /wq quit")
 
 (defun ui-banner (ui &optional skills)
   (let ((settings (ui-settings ui))
@@ -1289,7 +1298,7 @@ active turn interrupt state."
           output))
     (error () nil)))
 
-(defun ui-git-output (git directory &rest arguments)
+(defun ui-git-raw-output (git directory &rest arguments)
   (let ((output (ui-probe-command-output
                  (uiop:native-namestring git)
                  (append (list "-C"
@@ -1298,9 +1307,53 @@ active turn interrupt state."
                          arguments)
                  :timeout 2.0)))
     (when output
+      (strip-ansi output))))
+
+(defun ui-git-output (git directory &rest arguments)
+  (let ((output (apply #'ui-git-raw-output git directory arguments)))
+    (when output
       (let ((line (first-line (trim-string output))))
         (when (plusp (length line))
           line)))))
+
+(defun ui-git-changed-file-count (porcelain-output)
+  (count-if (lambda (line)
+              (not (string-empty-p (trim-string line))))
+            (split-lines (or porcelain-output ""))))
+
+(defun ui-git-diff-stats (numstat-output)
+  "Return (values insertions deletions) from `git diff --numstat` output."
+  (let ((insertions 0)
+        (deletions 0))
+    (dolist (line (split-lines (or numstat-output "")))
+      (let* ((trimmed (trim-string line))
+             (fields (split-string trimmed #\Tab)))
+        (when (>= (length fields) 2)
+          (let ((added (ignore-errors (parse-integer (first fields))))
+                (removed (ignore-errors (parse-integer (second fields)))))
+            (when added (incf insertions added))
+            (when removed (incf deletions removed))))))
+    (values insertions deletions)))
+
+(defun format-git-info (branch short-sha changed-count insertions deletions ahead)
+  "Format compact git state: `branch [sha] · M: N +I -D · P:A`, hiding zero
+working-tree changes and zero pending pushes."
+  (let ((parts '()))
+    (when (or (and branch (plusp (length branch))) short-sha)
+      (push (if short-sha
+                (format nil "~A [~A]" (or branch "HEAD") short-sha)
+                (or branch "HEAD"))
+            parts))
+    (when (and changed-count (plusp changed-count))
+      (push (format nil "M: ~D~@[ +~D~]~@[ -~D~]"
+                    changed-count
+                    (and insertions (plusp insertions) insertions)
+                    (and deletions (plusp deletions) deletions))
+            parts))
+    (when (and ahead (plusp ahead))
+      (push (format nil "P:~D" ahead) parts))
+    (when parts
+      (format nil "~{~A~^ · ~}" (nreverse parts)))))
 
 (defun ui-git-summary (&optional (directory (uiop:getcwd)))
   "Return a compact git summary for DIRECTORY, or NIL."
@@ -1311,23 +1364,20 @@ active turn interrupt state."
           (let* ((branch (or (ui-git-output git directory
                                             "rev-parse" "--abbrev-ref" "HEAD")
                              "HEAD"))
-                 (branch (if (string= branch "HEAD")
-                             (or (ui-git-output git directory
-                                                "rev-parse" "--short" "HEAD")
-                                 "HEAD")
-                             branch))
-                 (commits (or (ui-git-output git directory
-                                             "rev-list" "--count" "HEAD")
-                              "0"))
-                 (commit-count (or (ignore-errors (parse-integer commits)) 0))
-                 (ahead (ui-git-output git directory
-                                       "rev-list" "--count" "@{upstream}..HEAD"))
-                 (parts (list branch
-                              (format nil "~D commit~:P" commit-count)
-                              (if ahead
-                                  (format nil "~A to push" ahead)
-                                  "no upstream"))))
-            (format nil "~{~A~^ · ~}" parts)))))))
+                 (short-sha (ui-git-output git directory
+                                           "rev-parse" "--short" "HEAD"))
+                 (changed-count
+                   (ui-git-changed-file-count
+                    (ui-git-raw-output git directory "status" "--porcelain")))
+                 (numstat (ui-git-raw-output git directory "diff" "--numstat" "HEAD")))
+            (multiple-value-bind (insertions deletions)
+                (ui-git-diff-stats numstat)
+              (let* ((ahead-text (ui-git-output git directory
+                                                "rev-list" "--count"
+                                                "@{upstream}..HEAD"))
+                     (ahead (ignore-errors (parse-integer (or ahead-text "")))))
+                (format-git-info branch short-sha changed-count
+                                 insertions deletions ahead)))))))))
 
 (defun ui-file-names-with-suffix (names suffixes)
   (some (lambda (name)
@@ -1962,6 +2012,57 @@ the transcript nor the render-affecting UI state changed."
                                        (- (length todos) shown))
                                width))
                   lines)))))
+    (nreverse lines)))
+
+(defun ui-session-sidebar-lines (ui width)
+  "Render the left-hand Session column: active/running session first, then
+saved historical conversations. Running sessions use an ASCII spinner."
+  (let* ((width (max 14 width))
+         (entries (ui-session-sidebar-entries ui))
+         (capacity (max 1 (- (ui-height ui) 7)))
+         (horizontal (char (getf (ui-box-style ui) :horizontal) 0))
+         (frames *session-sidebar-frames*)
+         (frame (nth (mod (max 0 (or (ui-title-frame ui) 0))
+                          (length frames))
+                     frames))
+         (lines '()))
+    (push (paint-role ui :accent
+                      (truncate-string (format nil "Sessions ~D" (length entries))
+                                       width))
+          lines)
+    (push (paint-role ui :border
+                      (make-string (max 1 (min width 18))
+                                   :initial-element horizontal))
+          lines)
+    (if (null entries)
+        (push (paint-role ui :muted
+                          (truncate-string " (no sessions)" width))
+              lines)
+        (let ((shown 0))
+          (dolist (entry entries)
+            (when (< shown capacity)
+              (let* ((name (or (getf entry :name) "(unsaved)"))
+                     (active (getf entry :active))
+                     (running (and active (ui-busy-p ui)))
+                     (prefix (cond
+                               (running (format nil "[~A] " frame))
+                               (active "[>] ")
+                               (t "[.] ")))
+                     (role (cond
+                             (running :accent)
+                             (active :accent)
+                             (t :muted))))
+                (push (paint-role ui role
+                                  (truncate-string (concat prefix name) width))
+                      lines)
+                (incf shown))))
+          (when (< shown (length entries))
+            (push (paint-role ui :muted
+                              (truncate-string
+                               (format nil " ... +~D more"
+                                       (- (length entries) shown))
+                               width))
+                  lines))))
     (nreverse lines)))
 
 (defun ui-feedback-visual-lines (ui width)
@@ -3680,6 +3781,16 @@ answer, shown masked when SECRET is true. Returns the answer string or NIL."
     (when settings
       (ordered-agent-names (settings-agents settings)))))
 
+(defun ui-toggle-session-sidebar (ui)
+  "Toggle the left Session column and refresh its cached entries when shown."
+  (setf (ui-session-sidebar-visible-p ui)
+        (not (ui-session-sidebar-visible-p ui)))
+  (when (and (ui-session-sidebar-visible-p ui)
+             (functionp (ui-session-refresh-fn ui)))
+    (ignore-errors (funcall (ui-session-refresh-fn ui))))
+  (ui-render ui)
+  (ui-session-sidebar-visible-p ui))
+
 (defun ui-cycle-agent (ui direction)
   "Switch to the next agent in the ordered catalog and notify the runtime."
   (let* ((settings (ui-settings ui))
@@ -3811,6 +3922,10 @@ answer, shown masked when SECRET is true. Returns the answer string or NIL."
              ((eq event :ctrl-w)
               (ui-delete-word-backward ui))
              ((and (characterp event)
+                   (char= event #\Z)
+                   (string-empty-p (ui-input ui)))
+              (ui-toggle-session-sidebar ui))
+             ((and (characterp event)
                    (>= (char-code event) 32)
                    (/= (char-code event) 127))
               (ui-insert-char ui event))))
@@ -3874,13 +3989,24 @@ otherwise uses canonical read-line."
       (unwind-protect
            (let* ((height (max 6 (ui-height ui)))
                   (width (max 20 (ui-width ui)))
-                  (sidebar-visible (and (ui-plan-todos ui) (>= width 64)))
+                  (session-sidebar-visible
+                    (and (ui-session-sidebar-visible-p ui) (>= width 64)))
+                  (session-sidebar-width
+                    (if session-sidebar-visible
+                        (max 18 (min 28 (floor width 4)))
+                        0))
+                  (sidebar-visible
+                    (and (ui-plan-todos ui)
+                         (>= width (if session-sidebar-visible 80 64))))
                   (sidebar-width (if sidebar-visible
-                                     (max 22 (min 34 (floor width 4)))
+                                     (max 20 (min 32 (floor width 4)))
                                      0))
-                  (main-width (if sidebar-visible
-                                  (- width sidebar-width 1)
-                                  width))
+                  (main-width
+                    (max 1 (- width
+                              session-sidebar-width
+                              (if session-sidebar-visible 1 0)
+                              sidebar-width
+                              (if sidebar-visible 1 0))))
                   (separator (getf (ui-box-style ui) :vertical))
                   (max-completion (max 0 (min 6 (- height 6))))
                   (completion-lines
@@ -3900,19 +4026,36 @@ otherwise uses canonical read-line."
                   (end (max 0 (- total offset)))
                   (start (max 0 (- end body-height)))
                   (body-lines (subseq visual-lines start end))
+                  (session-sidebar-lines
+                    (when session-sidebar-visible
+                      (let ((lines (ui-session-sidebar-lines ui session-sidebar-width)))
+                        (loop for index below body-height
+                              collect (or (nth index lines) "")))))
                   (sidebar-lines
                     (when sidebar-visible
                       (let ((lines (ui-todo-sidebar-lines ui sidebar-width)))
                         (loop for index below body-height
                               collect (or (nth index lines) "")))))
                   (display-body-lines
-                    (if sidebar-visible
-                        (loop for line in body-lines
-                              for side in sidebar-lines
+                    (if (or session-sidebar-visible sidebar-visible)
+                        (loop for index below body-height
+                              for line = (or (nth index body-lines) "")
                               collect (concat
+                                       (if session-sidebar-visible
+                                           (concat
+                                            (visible-pad
+                                             (or (nth index session-sidebar-lines) "")
+                                             session-sidebar-width)
+                                            (paint-role ui :border separator))
+                                           "")
                                        (visible-pad line main-width)
-                                       (paint-role ui :border separator)
-                                       (visible-pad side sidebar-width)))
+                                       (if sidebar-visible
+                                           (concat
+                                            (paint-role ui :border separator)
+                                            (visible-pad
+                                             (or (nth index sidebar-lines) "")
+                                             sidebar-width))
+                                           "")))
                         body-lines))
                   (scroll-label (if (plusp offset)
                                     (format nil " · scroll +~D" offset)
@@ -3928,8 +4071,13 @@ otherwise uses canonical read-line."
                            ui :header
                            (strip-ansi
                             (truncate-string
-                             (format nil "~A · ~A~A"
+                             (format nil "~A · Session: ~A · ~A~A"
                                      +release-name+
+                                     (let ((title (strip-ansi
+                                                   (or (ui-session-title ui) ""))))
+                                       (if (string-empty-p title)
+                                           "(unsaved)"
+                                           title))
                                      (settings-workspace-line)
                                      scroll-label)
                              width))))))

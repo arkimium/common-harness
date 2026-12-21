@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from datetime import datetime
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.5-patch3 - TALOS"
+RELEASE_NAME = "Common Harness v0.0.5-patch4 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -507,7 +508,7 @@ def banner_and_commands_test(server: MockServer, root: Path) -> None:
     check("2 skills loaded" in result.stdout, "TUI shows skills line", result.stdout)
     check("I am Common Harness" not in result.stdout,
           "TUI hides skill0 instructions", result.stdout)
-    check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit" in result.stdout,
+    check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · /wq quit" in result.stdout,
           "TUI shows updated help hint", result.stdout)
     check("Esc interrupts" not in result.stdout and "F5 retries" not in result.stdout,
           "TUI hint omits Esc/F5", result.stdout)
@@ -799,7 +800,7 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         check("2 skills loaded" in status, "banner shows skills line")
         check("I am Common Harness" not in status,
               "banner hides skill0 content")
-        check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit" in status,
+        check("/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · /wq quit" in status,
               "banner help hint uses updated text")
         check("Esc interrupts" not in status and "F5 retries" not in status,
               "banner omits Esc/F5 hints")
@@ -1289,7 +1290,7 @@ def session_commands_test(server: MockServer, root: Path) -> None:
         "openai",
         prompt=None,
         cwd=work,
-        stdin="/session load integration-demo\n/sessions\n/session delete integration-demo\n/wq\n",
+        stdin="/session load integration-demo\n/session\n/sessions\n/session delete integration-demo\n/wq\n",
     )
     check(load_result.returncode == 0, "session load run exits zero",
           load_result.stderr)
@@ -1297,6 +1298,10 @@ def session_commands_test(server: MockServer, root: Path) -> None:
           "session loaded", load_result.stdout)
     check("integration-demo" in load_result.stdout,
           "session listed", load_result.stdout)
+    check("Current session: integration-demo" in load_result.stdout,
+          "bare /session shows current session", load_result.stdout)
+    check("Sessions (" in load_result.stdout,
+          "bare /session lists historical conversations", load_result.stdout)
     check(not session_file.exists(), "session deleted")
 
     server.clear()
@@ -1320,6 +1325,48 @@ def session_commands_test(server: MockServer, root: Path) -> None:
     check(not (root / "sessions" / "auto-demo.json").exists()
           and not (root / "sessions" / "auto-renamed.json").exists(),
           "auto-saved then renamed and deleted session files")
+
+
+def session_retention_test(server: MockServer, root: Path) -> None:
+    print("\n-- Session retention cleanup --")
+    settings_path = root / "retention-settings.json"
+    document = settings_document(server.port, root / "skills")
+    sessions_dir = root / "retention-sessions"
+    document["sessions_dir"] = str(sessions_dir)
+    document["session_retention_days"] = 30
+    write_settings(settings_path, document)
+    sessions_dir.mkdir()
+    work = root / "retention-work"
+    work.mkdir()
+    old_document = {
+        "name": "old-session",
+        "updated": "2000-01-01 00:00:00",
+        "provider": "openai",
+        "model": "mock-openai",
+        "agent": "expert",
+        "thinking": "high",
+        "messages": [{"role": "user", "text": "old"}],
+    }
+    fresh_document = dict(old_document, name="fresh-session",
+                          updated=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    old_path = sessions_dir / "old-session.json"
+    fresh_path = sessions_dir / "fresh-session.json"
+    old_path.write_text(json.dumps(old_document), encoding="utf-8")
+    fresh_path.write_text(json.dumps(fresh_document), encoding="utf-8")
+    server.clear()
+    result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=work,
+        stdin="/session\n/wq\n",
+    )
+    check(result.returncode == 0, "retention run exits zero", result.stderr)
+    check(not old_path.exists(), "expired session auto-deleted at startup",
+          result.stdout)
+    check(fresh_path.exists(), "fresh session retained", result.stdout)
+    check("fresh-session" in result.stdout and "old-session" not in result.stdout,
+          "session list reflects retention cleanup", result.stdout)
 
 
 def skills_commands_test(server: MockServer, root: Path) -> None:
@@ -1462,6 +1509,7 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
         "/settings set hide_thinking on\n"
         "/settings set http_idle_timeout 33\n"
         "/settings set session_sharing on\n"
+        "/settings set session_retention_days 14\n"
         "/settings set transport posix\n"
         "/settings set steering_mode queue\n"
         "/settings set follow_up_mode manual\n"
@@ -1498,6 +1546,8 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
           "/settings set compute_speed confirmation", result.stdout)
     check("currency: CNY" in result.stdout and "dialog_style: double" in result.stdout,
           "/settings show includes currency and dialog style", result.stdout)
+    check("session_retention_days: 14" in result.stdout,
+          "/settings show includes session retention", result.stdout)
     check("compression_threshold: 75%" in result.stdout,
           "/settings show includes compression threshold", result.stdout)
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -1510,6 +1560,8 @@ def settings_commands_test(server: MockServer, root: Path) -> None:
           "http_idle_timeout persisted", json.dumps(saved))
     check(saved.get("session_sharing") is True,
           "session_sharing persisted", json.dumps(saved))
+    check(saved.get("session_retention_days") == 14,
+          "session_retention_days persisted", json.dumps(saved))
     check(saved.get("transport") == "posix",
           "transport persisted", json.dumps(saved))
     check(saved.get("steering_mode") == "queue",
@@ -1930,8 +1982,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5-patch3",
-        "name": "Common Harness v0.0.5-patch3 - TALOS",
+        "tag_name": "v0.0.5-patch4",
+        "name": "Common Harness v0.0.5-patch4 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,
@@ -2183,6 +2235,7 @@ def main() -> int:
             auth_test(server, root)
             permissions_test(server, root)
             session_commands_test(server, root)
+            session_retention_test(server, root)
             skills_commands_test(server, root)
             missing_key_test(server, root)
     if FAILURES:

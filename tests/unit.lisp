@@ -1453,7 +1453,7 @@ SECRET_SKILL_TOKEN
                             (not (search "F5" line))))
                      lines)
             "banner help hint has updated wording")
-        (check-equal "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · quit"
+        (check-equal "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · /wq quit"
                      (ui-help-hint-line)
                      "help hint text")))
     (let ((scroll-ui (make-ui settings)))
@@ -3157,6 +3157,235 @@ SECRET_SKILL_TOKEN
                         "Windows clipboard roundtrips unicode"))
       (when old (ignore-errors (windows-clipboard-set-text old))))))
 
+(defun write-session-updated (settings name timestamp)
+  (let* ((path (session-file-path settings name))
+         (document (read-session-document path)))
+    (setf (gethash "updated" document) timestamp)
+    (write-settings-file path document)))
+
+(defun timestamp-days-ago (days)
+  (multiple-value-bind (second minute hour day month year)
+      (decode-universal-time (- (get-universal-time) (* days 86400)))
+    (format nil "~4,'0D-~2,'0D-~2,'0D ~2,'0D:~2,'0D:~2,'0D"
+            year month day hour minute second)))
+
+(defun patch4-tests (root)
+  (format t "~%-- Patch4: compact git, session storage, sidebar, header --~%")
+  ;; Compact git summary format
+  (check-equal "main [6e4f817] · M: 1 -1 · P:1"
+               (format-git-info "main" "6e4f817" 1 0 1 1)
+               "compact git summary matches requested example")
+  (check-equal "main [6e4f817]"
+               (format-git-info "main" "6e4f817" 0 0 0 0)
+               "zero M and P are hidden")
+  (check-equal "main [6e4f817] · M: 2 +3 -1"
+               (format-git-info "main" "6e4f817" 2 3 1 0)
+               "modified insertions/deletions rendered")
+  (check-equal "main [6e4f817] · P:2"
+               (format-git-info "main" "6e4f817" 0 0 0 2)
+               "only push count rendered")
+  (check-equal "main [6e4f817] · M: 1"
+               (format-git-info "main" "6e4f817" 1 0 0 0)
+               "modified count without line stats")
+  (check-equal 2
+               (ui-git-changed-file-count
+                (format nil " M src/a.lisp~%?? new.txt~%"))
+               "git porcelain changed file count")
+  (multiple-value-bind (insertions deletions)
+      (ui-git-diff-stats (format nil "3~C0~Csrc/a.lisp~%-~C2~Csrc/b.lisp~%"
+                                 #\Tab #\Tab #\Tab #\Tab))
+    (check-equal 3 insertions "git numstat insertions")
+    (check-equal 2 deletions "git numstat deletions"))
+  ;; Hint includes /wq
+  (check-equal "/help commands · Tab completes · Shift+Tab agent · Ctrl+E expand · /wq quit"
+               (ui-help-hint-line)
+               "help hint names /wq as quit")
+  ;; Session retention settings and cleanup
+  (let* ((base (merge-pathnames "patch4-retention/" root))
+         (settings-path (merge-pathnames "settings.json" base))
+         (settings (load-settings :settings-path settings-path))
+         (messages (list (list :role :user :text "hello"))))
+    (check-equal 30 (settings-session-retention-days settings)
+                 "default session retention is 30 days")
+    (check-equal 7 (set-settings-option settings "session_retention_days" "7")
+                 "session retention configurable")
+    (let ((reloaded (load-settings :settings-path settings-path)))
+      (check-equal 7 (settings-session-retention-days reloaded)
+                   "session retention persists")
+      (ok (search "session_retention_days: 7"
+                  (settings-description reloaded))
+          "settings description shows session retention"))
+    (save-session settings "expired-session" messages)
+    (save-session settings "fresh-session" messages)
+    (write-session-updated settings "expired-session" "2000-01-01 00:00:00")
+    (check-equal 1 (cleanup-expired-sessions settings)
+                 "cleanup removes expired session")
+    (ok (not (session-exists-p settings "expired-session"))
+        "expired session deleted")
+    (ok (session-exists-p settings "fresh-session")
+        "fresh session kept")
+    ;; Disabled retention keeps old files
+    (save-session settings "disabled-session" messages)
+    (write-session-updated settings "disabled-session" "2000-01-01 00:00:00")
+    (set-settings-option settings "session_retention_days" "0")
+    (check-equal 0 (cleanup-expired-sessions settings)
+                 "retention zero disables auto cleanup")
+    (ok (session-exists-p settings "disabled-session")
+        "old session kept when retention disabled")
+    (delete-session settings "disabled-session")
+    ;; Custom one-day retention
+    (set-settings-option settings "session_retention_days" "1")
+    (save-session settings "two-days-old" messages)
+    (write-session-updated settings "two-days-old" (timestamp-days-ago 2))
+    (check-equal 1 (cleanup-expired-sessions settings)
+                 "custom one-day retention deletes older session")
+    (ok (not (session-exists-p settings "two-days-old"))
+        "two-day-old session deleted with one-day retention")
+    (ok (session-exists-p settings "fresh-session")
+        "fresh session still kept with one-day retention"))
+  ;; Bare /session lists history and /session cleanup works
+  (let* ((base (merge-pathnames "patch4-session-list/" root))
+         (settings (load-settings
+                    :settings-path (merge-pathnames "settings.json" base)))
+         (stream (make-string-output-stream))
+         (ui (make-ui settings :stream stream))
+         (runtime (make-runtime :settings settings :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system "" :messages nil
+                                :dialogs (list (new-dialog "dialog 1"))
+                                :current-dialog-index 0
+                                :session-name "active-one")))
+    (save-session settings "history-one"
+                  (list (list :role :user :text "old")))
+    (handle-command runtime "/session")
+    (let ((output (get-output-stream-string stream)))
+      (ok (search "Current session: active-one" output)
+          "bare /session shows current session")
+      (ok (search "history-one" output)
+          "bare /session lists historical conversations")
+      (ok (search "Sessions (" output)
+          "bare /session prints sessions list"))
+    (save-session settings "expired-command"
+                  (list (list :role :user :text "old")))
+    (write-session-updated settings "expired-command" "2000-01-01 00:00:00")
+    (handle-command runtime "/session cleanup")
+    (let ((output (get-output-stream-string stream)))
+      (ok (search "Removed 1 expired session file" output)
+          "/session cleanup reports removed files"))
+    (ok (not (session-exists-p settings "expired-command"))
+        "/session cleanup deletes expired files")
+    (ok (session-exists-p settings "history-one")
+        "/session cleanup keeps fresh files"))
+  ;; Session sidebar, Shift+Z, animation frames, and header title
+  (let* ((base (merge-pathnames "patch4-sidebar/" root))
+         (settings (load-settings
+                    :settings-path (merge-pathnames "settings.json" base)))
+         (stream (make-string-output-stream))
+         (ui (make-ui settings :stream stream))
+         (runtime (make-runtime :settings settings :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system ""
+                                :messages (list (list :role :user :text "hi"))
+                                :dialogs (list (new-dialog "dialog 1"))
+                                :current-dialog-index 0
+                                :session-name "active-session")))
+    (setf (runtime-session-name runtime) "active-session"
+          (ui-session-refresh-fn ui)
+          (lambda () (refresh-session-sidebar runtime)))
+    (save-session settings "past-session"
+                  (list (list :role :user :text "old")))
+    (save-session settings "active-session"
+                  (list (list :role :user :text "hi")))
+    (refresh-session-sidebar runtime)
+    (setf (ui-fullscreen-p ui) t
+          (ui-raw-mode-p ui) t
+          (ui-width ui) 100
+          (ui-height ui) 24)
+    (refresh-ui-status runtime)
+    (let ((entries (ui-session-sidebar-entries ui)))
+      (check-equal "active-session" (getf (first entries) :name)
+                   "sidebar lists active session first")
+      (ok (getf (first entries) :active)
+          "active sidebar entry marked active")
+      (ok (find "past-session" entries
+                :key (lambda (entry) (getf entry :name))
+                :test #'string=)
+          "sidebar lists past saved session")
+      (ok (not (find-if (lambda (entry)
+                          (and (not (getf entry :active))
+                               (string= (or (getf entry :name) "")
+                                        "active-session")))
+                        entries))
+          "active session not duplicated in past list"))
+    ;; Shift+Z toggles sidebar without inserting text
+    (clear-pending-input)
+    (queue-test-text "Z")
+    (queue-input-char #\Return)
+    (unwind-protect
+         (check-equal "" (ui-read-line ui)
+                      "Shift+Z toggles sidebar without inserting input")
+      (clear-pending-input))
+    (ok (ui-session-sidebar-visible-p ui) "Shift+Z shows session sidebar")
+    (let ((header (aref (ui-rendered-rows ui) 0)))
+      (ok (search "Session: active-session" header)
+          "fixed header includes session title"))
+    (setf (ui-busy-p ui) t)
+    (dolist (frame-and-marker '(("0" "[|]") ("1" "[/]") ("2" "[-]") ("3" "[\\]")))
+      (setf (ui-title-frame ui) (parse-integer (first frame-and-marker)))
+      (ui-render ui)
+      (ok (find-if (lambda (row)
+                     (search (concat (second frame-and-marker) " active-session")
+                             row))
+                   (ui-rendered-rows ui))
+          (format nil "running session shows ASCII frame ~A"
+                  (first frame-and-marker))))
+    (setf (ui-busy-p ui) nil)
+    (ui-render ui)
+    (ok (find-if (lambda (row) (search "[>] active-session" row))
+                 (ui-rendered-rows ui))
+        "idle active session uses static ASCII marker")
+    (ok (find-if (lambda (row) (search "[.] past-session" row))
+                 (ui-rendered-rows ui))
+        "saved session uses distinct ASCII marker")
+    (clear-pending-input)
+    (queue-test-text "Z")
+    (queue-input-char #\Return)
+    (unwind-protect
+         (check-equal "" (ui-read-line ui) "Shift+Z toggles sidebar off")
+      (clear-pending-input))
+    (ok (not (ui-session-sidebar-visible-p ui))
+        "Shift+Z hides session sidebar")
+    ;; Rename updates header title and sidebar
+    (setf (ui-session-sidebar-visible-p ui) t)
+    (refresh-session-sidebar runtime)
+    (handle-command runtime "/session rename renamed-session")
+    (check-equal "renamed-session" (runtime-session-name runtime)
+                 "session rename updates runtime name")
+    (check-equal "renamed-session" (ui-session-title ui)
+                 "session rename updates header title")
+    (ok (find-if (lambda (row) (search "Session: renamed-session" row))
+                 (ui-rendered-rows ui))
+        "renderer header reflects renamed session title")
+    (ok (find-if (lambda (entry)
+                   (string= (or (getf entry :name) "") "renamed-session"))
+                 (ui-session-sidebar-entries ui))
+        "sidebar reflects renamed session"))
+  ;; Settings modal exposes retention and setting action works
+  (let* ((base (merge-pathnames "patch4-settings/" root))
+         (settings (load-settings
+                    :settings-path (merge-pathnames "settings.json" base)))
+         (ui (make-ui settings :stream (make-string-output-stream)))
+         (runtime (make-runtime :settings settings :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system "" :messages nil)))
+    (ok (find "session_retention_days"
+              (runtime-setting-specs runtime)
+              :key (lambda (spec) (getf spec :key))
+              :test #'string=)
+        "settings popup exposes session retention"))
+  ;; Windows clipboard and file tool tests remain covered in patch2-tests
+  )
+
 (defun main ()
   (let ((root (make-test-directory)))
     (unwind-protect
@@ -3182,6 +3411,7 @@ SECRET_SKILL_TOKEN
            (ui-feature-tests root)
            (ui-new-feature-tests root)
            (patch2-tests root)
+           (patch4-tests root)
            (capability-tests root)
            (update-tests root)
            (let* ((settings-path (merge-pathnames "settings.json" root))

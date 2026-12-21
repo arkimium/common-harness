@@ -2,7 +2,7 @@
 
 # Common Harness
 
-**Common Harness v0.0.5-patch3 - TALOS** is a coding-agent harness written in
+**Common Harness v0.0.5-patch4 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
@@ -20,8 +20,9 @@ SBCL, ASDF/UIOP, and optional system tools.
   wrapping, terminal resize adaptation, ESC interrupt, F5 retry, Windows
   console raw-input completion, mouse text selection with clipboard
   copy/paste (`Ctrl+C`/`Ctrl+V`/right-click), a compact bottom-left current
-  agent indicator (`Shift+Tab` to cycle), and a bottom-right git/project
-  toolchain info bar.
+  agent indicator (`Shift+Tab` to cycle), a bottom-right compact git/project
+  toolchain info bar, a Shift+Z Session column with ASCII running/current/
+  historical markers, and a fixed header showing the active session title.
 - **Terminal title**: shows `>_ Common Harness` while idle,
   `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
   turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
@@ -54,6 +55,25 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5-patch4 (TALOS)
+
+- Compact bottom-right git info: `branch [short-sha]` plus `M:` working-tree
+  changes (`+insertions`/`-deletions` when nonzero) and `P:` unpushed commit
+  count; `M` and `P` are hidden when zero. Example:
+  `main [6e4f817] · M: 1 -1 · P:1`.
+- The help hint now names the quit command: `/wq quit`.
+- Session storage management: saved sessions older than 30 days are deleted
+  automatically at startup and on session listing; configure with
+  `session_retention_days` (`0` disables auto-deletion). Bare `/session` lists
+  current plus historical conversations; `/session cleanup` prunes expired
+  files manually.
+- `Shift+Z` toggles a left-hand Session column showing the current/running
+  session and saved past conversations. The running session uses an ASCII
+  spinner (`[|]`, `[/]`, `[-]`, `[\]`), the idle current session uses `[>]`,
+  and saved sessions use `[.]`.
+- The fixed fullscreen header now includes `Session: <title>` alongside the
+  Common Harness release line and Workspace.
 
 ### What's new in v0.0.5-patch3 (TALOS)
 
@@ -222,7 +242,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.5-patch3 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5-patch4 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -232,7 +252,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.5-patch3 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5-patch4 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -277,7 +297,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.5-patch3 - TALOS
+./dist/cm --version           # Common Harness v0.0.5-patch4 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -506,6 +526,7 @@ created if absent. Example:
   "compression_threshold": 70,
   "compression_keep_turns": 2,
   "compression_max_tokens": 1024,
+  "session_retention_days": 30,
   "transport": "auto",
   "compute_speed": "standard",
   "tools": { "timeout_seconds": 120, "max_output_chars": 30000 },
@@ -534,7 +555,8 @@ Common settings: `identity`, `agent` (`name`, `thinking`, `context_length`,
 `ascii`), `auto_compaction`, `compression` (`auto`, `on`, `off`),
 `compression_threshold`, `compression_keep_turns`, `compression_max_tokens`,
 `notices`, `warnings`, `hide_thinking`, `http_idle_timeout`,
-`session_sharing`, `transport` (`auto`, `posix`, `powershell`, `cmd`),
+`session_sharing`, `session_retention_days` (default `30`; `0` disables
+auto-deletion), `transport` (`auto`, `posix`, `powershell`, `cmd`),
 `steering_mode`, `follow_up_mode`, `terminal_progress`, `prompt_history`,
 `compute_speed` (`standard`, `fast`, `ultrafast`; legacy `fast_mode` and
 `ultrafast_mode` are still accepted), `tools`, and `agents`. Provider overrides
@@ -587,8 +609,14 @@ TUI reminds you to switch to `expert` before executing the plan.
   loaded, or `N skills loaded` when two or more are loaded. Frontmatter
   supports a small top-level YAML subset.
 - Sessions are private JSON transcripts under `<settings-dir>/sessions/`.
-  Manage with `/sessions`, `/session new|save|load|delete|rename|share`, `/new`,
-  `/clean`, `/clear`. Session sharing requires `session_sharing` enabled.
+  Saved sessions older than `session_retention_days` (default 30) are removed
+  automatically at startup/listing; `0` disables cleanup. Bare `/session`
+  (and `/session list`) lists current plus historical conversations. Manage
+  with `/sessions`, `/session new|save|load|delete|rename|share|cleanup`,
+  `/new`, `/clean`, `/clear`. Session sharing requires `session_sharing`
+  enabled. In the fullscreen TUI, `Shift+Z` toggles a left-hand Session column
+  showing the active/running session (ASCII spinner while running) and past
+  saved sessions; the fixed top header shows `Session: <title>`.
 
 ### Tools and commands
 
@@ -628,8 +656,10 @@ the left mouse button selects and copies transcript text; `Ctrl+C` copies the
 selection, current input, or last message, `Ctrl+V` (or right-click) pastes
 into the input or a modal text field, and bracketed paste is supported. The
 bottom-left bar shows `current: <agent>` (`Shift+Tab` cycles agents), and the
-bottom-right bar shows the current git branch, commit count, unpushed commit
-count, plus only the language environments detected for the current project.
+bottom-right bar shows compact git state (`branch [sha]`, working-tree changes
+`M:` and unpushed commits `P:`, omitting zero values) plus only the language
+environments detected for the current project. `Shift+Z` toggles the left
+Session column; the fixed header includes the current session title.
 Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,

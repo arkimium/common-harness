@@ -65,8 +65,8 @@
                        :usage "/sessions"
                        :description "list saved sessions")
    (make-slash-command :name "session"
-                       :usage "/session [new|save|load|delete|rename|share ...]"
-                       :description "manage sessions")
+                       :usage "/session [list|new|save|load|delete|rename|share|cleanup ...]"
+                       :description "list or manage sessions")
    (make-slash-command :name "new"
                        :usage "/new [NAME]"
                        :description "start a new dialog")
@@ -149,7 +149,7 @@
   '("theme" "currency" "dialog_style" "auto_compaction" "compression"
     "compression_threshold" "compression_keep_turns" "compression_max_tokens"
     "notices" "warnings" "hide_thinking" "http_idle_timeout"
-    "session_sharing" "transport" "steering_mode" "follow_up_mode"
+    "session_sharing" "session_retention_days" "transport" "steering_mode" "follow_up_mode"
     "terminal_progress" "permission_mode" "prompt_history" "compute_speed"
     "provider" "model" "agent" "thinking" "context_length"
     "max_steps" "max_tokens" "temperature" "color" "identity.user"
@@ -209,12 +209,14 @@
     ("skills" . (("reload" . "reload skills from disk")
                  ("add" . "install a skill from PATH")
                  ("remove" . "remove a managed skill")))
-    ("session" . (("new" . "start a new named session")
+    ("session" . (("list" . "list saved historical conversations")
+                  ("new" . "start a new named session")
                   ("save" . "save the current session")
                   ("load" . "load a saved session")
                   ("delete" . "delete a saved session")
                   ("rename" . "rename the current session")
-                  ("share" . "export a shareable transcript")))
+                  ("share" . "export a shareable transcript")
+                  ("cleanup" . "delete expired saved sessions now")))
     ("update" . (("check" . "check for a new release without installing")
                  ("force" . "reinstall the latest release, overwriting the executable")))
     ("settings" . (("show" . "show current settings")
