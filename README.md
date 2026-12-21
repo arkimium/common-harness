@@ -22,9 +22,6 @@ SBCL, ASDF/UIOP, and optional system tools.
   copy/paste (`Ctrl+C`/`Ctrl+V`/right-click), a compact bottom-left current
   agent indicator (`Shift+Tab` to cycle), and a bottom-right git/project
   toolchain info bar.
-- **Terminal title**: shows `>_ Common Harness` while idle,
-  `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
-  turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
 - **Plans and TODOs**: `update_plan` writes `PLAN.md` and updates a right-hand
   TODO column; finished items render as `~item~`.
 - **Providers**: OpenAI-compatible, Anthropic Message, GitHub Copilot, Gemini,
