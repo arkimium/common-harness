@@ -476,7 +476,7 @@ the current conversation."
                         (summary (summarize-tool-call name arguments-json))
                         (start (get-internal-real-time)))
                    (ui-tool-call ui name summary :arguments arguments-json)
-                   (multiple-value-bind (result success warning)
+                   (multiple-value-bind (result success warning metadata)
                        (multiple-value-bind (allowed denial always-allowed)
                            (progn
                              (multiple-value-bind (allowed denial always)
@@ -493,10 +493,11 @@ the current conversation."
                              (if tool
                                  (execute-tool tool arguments-json context)
                                  (values (format nil "ERROR: unknown tool ~S." name) nil nil))))
-                     (check-turn-interrupt)
-                     (let ((elapsed (elapsed-seconds start)))
-                       (ui-tool-result ui success result elapsed)
-                       (when warning
+                      (check-turn-interrupt)
+                      (let ((elapsed (elapsed-seconds start)))
+                        (ui-tool-result ui success result elapsed
+                                        :metadata metadata)
+                        (when warning
                          (ui-warning ui "~A" warning))
                        (setf messages
                              (append messages

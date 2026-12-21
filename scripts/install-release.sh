@@ -41,7 +41,7 @@ Environment:
 
 Examples:
   curl -fsSL https://arkimium.github.io/common-harness/install | sh
-  curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.5-patch1
+  curl -fsSL https://arkimium.github.io/common-harness/install | sh -s -- --version 0.0.5-patch2
 EOF
 }
 

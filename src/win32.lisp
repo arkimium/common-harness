@@ -27,6 +27,9 @@
   (defconstant +win-mouse-event+ #x0002)
   (defconstant +win-mouse-wheeled+ #x0004)
   (defconstant +win-mouse-hwheeled+ #x0008)
+  (defconstant +win-mouse-moved+ #x0001)
+  (defconstant +win-mouse-left-button+ #x0001)
+  (defconstant +win-mouse-right-button+ #x0002)
   (defconstant +win-vk-prior+ #x21)
   (defconstant +win-vk-next+ #x22)
   (defconstant +win-vk-end+ #x23)
@@ -89,6 +92,47 @@
       sb-alien:int
     (handle sb-alien:system-area-pointer)
     (mode sb-alien:unsigned-int))
+
+  (sb-alien:load-shared-object "user32.dll")
+
+  (defconstant +win-cf-unicodetext+ 13)
+  (defconstant +win-gmem-moveable+ 2)
+
+  (sb-alien:define-alien-routine ("OpenClipboard" win32-open-clipboard)
+      sb-alien:int
+    (hwnd sb-alien:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("CloseClipboard" win32-close-clipboard)
+      sb-alien:int)
+
+  (sb-alien:define-alien-routine ("EmptyClipboard" win32-empty-clipboard)
+      sb-alien:int)
+
+  (sb-alien:define-alien-routine ("GetClipboardData" win32-get-clipboard-data)
+      sb-alien:system-area-pointer
+    (format sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("SetClipboardData" win32-set-clipboard-data)
+      sb-alien:system-area-pointer
+    (format sb-alien:unsigned-int)
+    (mem sb-alien:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("GlobalAlloc" win32-global-alloc)
+      sb-alien:system-area-pointer
+    (flags sb-alien:unsigned-int)
+    (bytes sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("GlobalLock" win32-global-lock)
+      sb-alien:system-area-pointer
+    (mem sb-alien:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("GlobalUnlock" win32-global-unlock)
+      sb-alien:int
+    (mem sb-alien:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("GlobalFree" win32-global-free)
+      sb-alien:system-area-pointer
+    (mem sb-alien:system-area-pointer))
 
   (sb-alien:define-alien-routine ("GetConsoleScreenBufferInfo"
                                   win32-get-console-screen-buffer-info)
@@ -171,6 +215,8 @@
 
   (defvar *windows-console-state* nil)
   (defvar *windows-high-surrogate* nil)
+  (defvar *windows-mouse-left-down* nil)
+  (defvar *windows-mouse-last-position* nil)
 
   (defun windows-console-active-p ()
     (not (null *windows-console-state*)))
@@ -241,7 +287,7 @@
          (setf sequence (string #\Backspace)))
         ((= virtual-key 27)
          (setf sequence (string #\Escape)))
-        ((and (zerop unicode) ctrl-p (<= #x41 virtual-key #x5A))
+        ((and ctrl-p (<= #x41 virtual-key #x5A))
          (setf sequence (string (code-char (- virtual-key #x40)))))
         ((plusp unicode)
          (dotimes (index repeat)
@@ -282,17 +328,45 @@
                         ;; dwButtonState (8, high word = signed wheel delta),
                         ;; dwControlKeyState (12), dwEventFlags (16).
                         (let* ((sap (sb-alien:alien-sap (sb-alien:addr record)))
+                               (x (1+ (sb-sys:sap-ref-16 sap 4)))
+                               (y (1+ (sb-sys:sap-ref-16 sap 6)))
+                               (buttons (sb-sys:sap-ref-32 sap 8))
                                (flags (sb-sys:sap-ref-32 sap 16))
                                (raw-delta (sb-sys:sap-ref-16 sap 10))
                                (delta (if (>= raw-delta #x8000)
                                           (- raw-delta #x10000)
-                                          raw-delta)))
-                          (when (and (not (zerop (logand flags +win-mouse-wheeled+)))
-                                     (not (zerop delta)))
-                            (windows-queue-string
-                             (if (plusp delta)
-                                 (format nil "~C[<64;1;1M" #\Escape)
-                                 (format nil "~C[<65;1;1M" #\Escape)))))))))))))
+                                          raw-delta))
+                               (left (not (zerop (logand buttons
+                                                         +win-mouse-left-button+))))
+                               (right (not (zerop (logand buttons
+                                                          +win-mouse-right-button+)))))
+                          (cond
+                            ((and (not (zerop (logand flags +win-mouse-wheeled+)))
+                                  (not (zerop delta)))
+                             (windows-queue-string
+                              (if (plusp delta)
+                                  (format nil "~C[<64;1;1M" #\Escape)
+                                  (format nil "~C[<65;1;1M" #\Escape))))
+                            ((and left
+                                  (not *windows-mouse-left-down*))
+                             (setf *windows-mouse-left-down* t
+                                   *windows-mouse-last-position* (cons x y))
+                             (windows-queue-string
+                              (format nil "~C[<0;~D;~DM" #\Escape x y)))
+                            ((and left *windows-mouse-left-down*)
+                             (unless (equal *windows-mouse-last-position*
+                                            (cons x y))
+                               (setf *windows-mouse-last-position* (cons x y))
+                               (windows-queue-string
+                                (format nil "~C[<32;~D;~DM" #\Escape x y))))
+                            ((and (not left) *windows-mouse-left-down*)
+                             (setf *windows-mouse-left-down* nil
+                                   *windows-mouse-last-position* nil)
+                             (windows-queue-string
+                              (format nil "~C[<0;~D;~Dm" #\Escape x y)))
+                            ((and right (zerop (logand flags +win-mouse-moved+)))
+                             (windows-queue-string
+                              (format nil "~C[<2;~D;~DM" #\Escape x y)))))))))))))
 
   (defun windows-console-ready-p (timeout)
     "Drain pending Windows console key events, returning true when a character
@@ -358,7 +432,9 @@ is ready. Waits up to TIMEOUT seconds (0 = poll only)."
                             :original-output-cp output-cp
                             :original-input-cp input-cp)
                       *pending-input-chars* nil
-                      *windows-high-surrogate* nil)
+                      *windows-high-surrogate* nil
+                      *windows-mouse-left-down* nil
+                      *windows-mouse-last-position* nil)
                 *windows-console-state*)))))))
 
   (defun windows-console-raw-leave (&optional state)
@@ -381,7 +457,9 @@ is ready. Waits up to TIMEOUT seconds (0 = poll only)."
               (win32-set-console-input-cp (getf state :original-input-cp)))))
         (setf *windows-console-state* nil
               *pending-input-chars* nil
-              *windows-high-surrogate* nil))))
+              *windows-high-surrogate* nil
+              *windows-mouse-left-down* nil
+              *windows-mouse-last-position* nil))))
 
   (defun windows-console-terminal-size ()
     (let ((handle (win32-get-std-handle +win-std-output-handle+)))
@@ -430,4 +508,101 @@ is ready. Waits up to TIMEOUT seconds (0 = poll only)."
                                    (sb-alien:addr written)
                                    (sb-sys:int-sap 0)))
                        (return-from windows-console-write nil))))
-          t)))))
+          t))))
+
+  (defun windows-open-clipboard-with-retry ()
+    (let ((opened nil))
+      (loop repeat 20
+            while (not opened)
+            do (setf opened (plusp (win32-open-clipboard (sb-sys:int-sap 0))))
+               (unless opened (sleep 0.01)))
+      opened))
+
+  (defun windows-string-to-utf16-units (text)
+    (let ((units '()))
+      (loop for character across (or text "")
+            for code = (char-code character)
+            do (if (<= code #xFFFF)
+                   (push code units)
+                   (let ((offset (- code #x10000)))
+                     (push (+ #xD800 (ash offset -10)) units)
+                     (push (+ #xDC00 (logand offset #x3FF)) units))))
+      (nreverse units)))
+
+  (defun windows-utf16-units-to-string (units)
+    (with-output-to-string (out)
+      (let ((pending-high nil))
+        (dolist (unit units)
+          (cond
+            ((and (<= #xD800 unit #xDBFF) (null pending-high))
+             (setf pending-high unit))
+            ((and (<= #xDC00 unit #xDFFF) pending-high)
+             (let ((scalar (+ #x10000
+                              (* (- pending-high #xD800) #x400)
+                              (- unit #xDC00))))
+               (setf pending-high nil)
+               (when (code-char scalar)
+                 (write-char (code-char scalar) out))))
+            (t
+             (setf pending-high nil)
+             (when (and (>= unit 32) (code-char unit))
+               (write-char (code-char unit) out))))))))
+
+  (defun windows-clipboard-get-text ()
+    "Return the Windows clipboard text, or NIL when unavailable or empty."
+    (handler-case
+        (when (windows-open-clipboard-with-retry)
+          (unwind-protect
+               (let ((handle (win32-get-clipboard-data +win-cf-unicodetext+)))
+                 (when (and handle (not (zerop (sb-sys:sap-int handle))))
+                   (let ((pointer (win32-global-lock handle)))
+                     (when (and pointer (not (zerop (sb-sys:sap-int pointer))))
+                       (unwind-protect
+                            (let ((units '())
+                                  (index 0))
+                              (loop for unit = (sb-sys:sap-ref-16 pointer (* index 2))
+                                    while (plusp unit)
+                                    do (push unit units)
+                                       (incf index)
+                                       (when (> index 1000000)
+                                         (return)))
+                              (windows-utf16-units-to-string (nreverse units)))
+                         (win32-global-unlock handle))))))
+            (win32-close-clipboard)))
+      (error () nil)))
+
+  (defun windows-clipboard-set-text (text)
+    "Set the Windows clipboard to TEXT. Returns true on success."
+    (handler-case
+        (let* ((units (windows-string-to-utf16-units text))
+               (byte-count (* 2 (1+ (length units))))
+               (handle nil)
+               (success nil))
+          (when (windows-open-clipboard-with-retry)
+            (unwind-protect
+                 (progn
+                   (win32-empty-clipboard)
+                   (setf handle (win32-global-alloc +win-gmem-moveable+
+                                                    byte-count))
+                   (when (and handle (not (zerop (sb-sys:sap-int handle))))
+                     (let ((pointer (win32-global-lock handle)))
+                       (when (and pointer (not (zerop (sb-sys:sap-int pointer))))
+                         (let ((offset 0))
+                           (dolist (unit units)
+                             (setf (sb-sys:sap-ref-16 pointer offset) unit)
+                             (incf offset 2))
+                           (setf (sb-sys:sap-ref-16 pointer offset) 0))
+                         (win32-global-unlock handle)
+                         (let ((result (win32-set-clipboard-data
+                                        +win-cf-unicodetext+ handle)))
+                           (if (or (null result)
+                                   (zerop (sb-sys:sap-int result)))
+                               (win32-global-free handle)
+                               (setf handle nil
+                                     success t)))))))
+              (win32-close-clipboard)))
+          (when (and handle (not success)
+                     (not (zerop (sb-sys:sap-int handle))))
+            (ignore-errors (win32-global-free handle)))
+          success)
+      (error () nil))))

@@ -28,7 +28,7 @@ from mock_server import FILE_BODY, TOOL_FILE, MockServer
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = 0
-RELEASE_NAME = "Common Harness v0.0.5-patch1 - TALOS"
+RELEASE_NAME = "Common Harness v0.0.5-patch2 - TALOS"
 
 
 def check(condition: bool, label: str, details: str = "") -> None:
@@ -292,6 +292,10 @@ def openai_test(server: MockServer, root: Path) -> None:
     check(target.exists(), "write_file tool created file", result.stdout)
     if target.exists():
         check(target.read_text(encoding="utf-8") == FILE_BODY, "tool wrote exact bytes")
+    check("--- /dev/null" in result.stdout,
+          "write_file diff displays new-file header", result.stdout)
+    check("+hello from mock" in result.stdout,
+          "write_file diff displays inserted content", result.stdout)
 
     requests = server.requests
     check(len(requests) == 2, f"two model calls (got {len(requests)})")
@@ -670,6 +674,45 @@ def bang_command_test(server: MockServer, root: Path) -> None:
     check(len(server.requests) == 0,
           "non-interactive ! does not call the model")
 
+    nested = work / "nested"
+    nested.mkdir()
+    server.clear()
+    cd_result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=work,
+        stdin="!cd nested\n/settings show\n!cd .. && echo cd-chain-ok\n/wq\n",
+    )
+    check(cd_result.returncode == 0, "!cd run exits zero", cd_result.stderr)
+    check("cd-chain-ok" in cd_result.stdout,
+          "!cd chain runs the remaining command", cd_result.stdout)
+    workspace_lines = [
+        line.strip() for line in cd_result.stdout.splitlines()
+        if line.strip().startswith("Workspace:")
+    ]
+    check(any(line.rstrip("\\/").lower().endswith("nested")
+              for line in workspace_lines),
+          "!cd updates the Workspace directory", cd_result.stdout)
+    check("    Directory:" not in cd_result.stdout
+          and "Path\n----" not in cd_result.stdout,
+          "!cd does not print shell directory listings", cd_result.stdout)
+
+    server.clear()
+    format_result = run_harness(
+        settings_path,
+        "openai",
+        prompt=None,
+        cwd=work,
+        stdin="!ls\n/wq\n",
+    )
+    check(format_result.returncode == 0, "!ls run exits zero",
+          format_result.stderr)
+    check("\n\n\n" not in format_result.stdout,
+          "! shell output has no doubled blank lines", format_result.stdout)
+    check(not any(line.endswith(" ") for line in format_result.stdout.splitlines()),
+          "! shell output has no trailing spaces", format_result.stdout)
+
 
 def fullscreen_tui_test(server: MockServer, root: Path) -> None:
     print("\n-- Fullscreen TUI, status bar, and completion --")
@@ -744,8 +787,8 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
         )
         check(started, "fullscreen TUI renders status line", decoded()[-600:])
         check(b"\x1b[?1049h" in output, "enters alternate screen")
-        check(b"\x1b[?1000h\x1b[?1006h" in output,
-              "enables mouse wheel reporting")
+        check(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h" in output,
+              "enables mouse selection and bracketed paste reporting")
         status = decoded()
         check("openai/mock-openai • high • standard" in status,
               "status shows provider/model/thinking/speed")
@@ -872,8 +915,8 @@ def fullscreen_tui_test(server: MockServer, root: Path) -> None:
             check(os.WIFEXITED(status_code) and os.WEXITSTATUS(status_code) == 0,
                   "fullscreen session exits zero", f"status={status_code}")
         check(b"\x1b[?1049l" in output, "leaves alternate screen on exit")
-        check(b"\x1b[?1006l\x1b[?1000l" in output,
-              "disables mouse wheel reporting on exit")
+        check(b"\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l" in output,
+              "disables mouse selection and bracketed paste on exit")
     finally:
         try:
             os.close(fd)
@@ -1887,8 +1930,8 @@ def auto_update_pty_test(server: MockServer, root: Path) -> None:
 
     server.clear()
     server.state.release_payload = {
-        "tag_name": "v0.0.5-patch1",
-        "name": "Common Harness v0.0.5-patch1 - TALOS",
+        "tag_name": "v0.0.5-patch2",
+        "name": "Common Harness v0.0.5-patch2 - TALOS",
         "html_url": f"http://127.0.0.1:{server.port}/release",
         "tarball_url": f"http://127.0.0.1:{server.port}/source.tar.gz",
         "zipball_url": None,

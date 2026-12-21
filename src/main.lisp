@@ -1995,8 +1995,151 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
            (ui-error ui "Unknown command /~A. Try /help." raw-command)
            nil))))))
 
+(defvar *previous-workspace-directory* nil)
+
+(defun skip-shell-space (text position)
+  (let ((index position)
+        (length (length text)))
+    (loop while (and (< index length)
+                     (member (char text index) '(#\Space #\Tab)))
+          do (incf index))
+    index))
+
+(defun read-shell-word (text position)
+  "Read a shell word starting at POSITION, honoring single/double quotes.
+Returns (values word next-position)."
+  (let ((index position)
+        (length (length text))
+        (quote nil)
+        (characters '()))
+    (loop while (< index length)
+          for character = (char text index)
+          do (cond
+               ((and (null quote)
+                     (member character '(#\Space #\Tab #\; #\&)))
+                (return))
+               ((and quote (char= character quote))
+                (setf quote nil)
+                (incf index))
+               ((and (null quote)
+                     (member character '(#\" #\')))
+                (setf quote character)
+                (incf index))
+               (t
+                (push character characters)
+                (incf index))))
+    (values (coerce (nreverse characters) 'string) index)))
+
+(defun parse-leading-cd-command (command)
+  "Parse a leading cd/chdir/Set-Location/sl command from COMMAND.
+Returns (values target remainder matched-p). MATCHED-P is NIL when COMMAND
+does not start with a directory-change command. TARGET may be empty (home)."
+  (let* ((command (trim-string (or command "")))
+         (length (length command))
+         (position (skip-shell-space command 0)))
+    (when (>= position length)
+      (return-from parse-leading-cd-command (values nil nil nil)))
+    (multiple-value-bind (word after-word)
+        (read-shell-word command position)
+      (unless (member (string-downcase word)
+                      '("cd" "chdir" "set-location" "sl" "pushd")
+                      :test #'string=)
+        (return-from parse-leading-cd-command (values nil nil nil)))
+      (let ((target nil)
+            (target-end after-word))
+        (loop
+          (setf position (skip-shell-space command after-word))
+          (when (>= position length)
+            (setf target ""
+                  target-end length)
+            (return))
+          (multiple-value-bind (token next-position)
+              (read-shell-word command position)
+            (let ((lower (string-downcase token)))
+              (cond
+                ((member lower '("/d" "-path" "-literalpath" "-stackname")
+                         :test #'string=)
+                 (setf after-word next-position))
+                ((string= token "--")
+                 (setf after-word next-position))
+                (t
+                 (setf target token
+                       target-end next-position)
+                 (return))))))
+        (let ((rest-start (skip-shell-space command target-end)))
+          (cond
+            ((>= rest-start length)
+             (values target "" t))
+            ((and (<= (+ rest-start 2) length)
+                  (string= (subseq command rest-start (+ rest-start 2)) "&&"))
+             (values target
+                     (trim-string (subseq command (+ rest-start 2)))
+                     t))
+            ((char= (char command rest-start) #\;)
+             (values target
+                     (trim-string (subseq command (1+ rest-start)))
+                     t))
+            (t
+             (values nil nil nil))))))))
+
+(defun expand-shell-path-target (target)
+  (let* ((target (trim-string (or target "")))
+         (home (handler-case
+                   (uiop:native-namestring
+                    (or (runtime-user-home-directory) (user-homedir-pathname)))
+                 (error () (uiop:getenv "HOME")))))
+    (cond
+      ((string= target "-")
+       (or *previous-workspace-directory*
+           (error 'common-harness-error
+                  :message "No previous workspace directory.")))
+      ((string-empty-p target)
+       (or home (error 'common-harness-error
+                       :message "Could not determine the home directory.")))
+      (t
+       (let ((expanded target))
+         (when home
+           (setf expanded (string-replace-all expanded "$HOME" home)
+                 expanded (string-replace-all expanded "${HOME}" home)))
+         expanded)))))
+
+(defun resolve-workspace-directory (target)
+  (let* ((target (expand-shell-path-target target))
+         (expanded (expand-path target))
+         (resolved (handler-case (probe-file expanded)
+                     (error () nil))))
+    (cond
+      ((null resolved)
+       (error 'common-harness-error
+              :message (format nil "Directory does not exist: ~A" target)))
+      ((not (uiop:directory-exists-p resolved))
+       (error 'common-harness-error
+              :message (format nil "Not a directory: ~A" target)))
+      (t
+       (uiop:ensure-directory-pathname (truename resolved))))))
+
+(defun change-workspace-directory (runtime target)
+  "Resolve TARGET, change the harness process working directory, and refresh
+the workspace header and background git/toolchain probe."
+  (let* ((ui (runtime-ui runtime))
+         (current (uiop:getcwd))
+         (directory (resolve-workspace-directory target)))
+    (uiop:chdir directory)
+    (setf *previous-workspace-directory* current
+          (ui-env-versions-cache ui) :unset
+          (ui-env-versions-key ui) nil)
+    (refresh-system-prompt runtime)
+    (refresh-ui-status runtime)
+    (ui-start-environment-probe ui :force t :refresh-versions t)
+    (if (ui-fullscreen-p ui)
+        (ui-render ui)
+        (ui-info ui "~A" (settings-workspace-line)))
+    directory))
+
 (defun run-bang-command (runtime line)
-  "Execute a user-entered !COMMAND locally without calling the model."
+  "Execute a user-entered !COMMAND locally without calling the model.
+Leading cd/chdir/Set-Location commands update the harness workspace instead of
+running in a throwaway shell, and can prefix further commands with && or ;."
   (let* ((ui (runtime-ui runtime))
          (settings (runtime-settings runtime))
          (transport (settings-transport settings))
@@ -2006,12 +2149,22 @@ Returns the trimmed key string, or NIL when cancelled (Esc/EOF)."
                   (direct-shell-name transport))
       (return-from run-bang-command nil))
     (handler-case
-        (multiple-value-bind (output exit-code truncated-p timed-out-p)
-            (run-captured-command
-             (direct-shell-command-arguments command :transport transport)
-             :timeout (settings-timeout settings)
-             :output-limit (settings-max-output-chars settings))
-          (ui-shell-result ui output exit-code truncated-p timed-out-p))
+        (progn
+          (loop
+            (multiple-value-bind (target remainder matched-p)
+                (parse-leading-cd-command command)
+              (unless matched-p
+                (return))
+              (change-workspace-directory runtime target)
+              (when (string-empty-p remainder)
+                (return-from run-bang-command nil))
+              (setf command remainder)))
+          (multiple-value-bind (output exit-code truncated-p timed-out-p)
+              (run-captured-command
+               (direct-shell-command-arguments command :transport transport)
+               :timeout (settings-timeout settings)
+               :output-limit (settings-max-output-chars settings))
+            (ui-shell-result ui output exit-code truncated-p timed-out-p)))
       (harness-interrupted ()
         (ui-warning ui "Interrupted."))
       (common-harness-error (condition)

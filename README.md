@@ -2,7 +2,7 @@
 
 # Common Harness
 
-**Common Harness v0.0.5-patch1 - TALOS** is a coding-agent harness written in
+**Common Harness v0.0.5-patch2 - TALOS** is a coding-agent harness written in
 Common Lisp (SBCL). It provides a fullscreen terminal chat loop, streaming
 model/tool transcripts, native file/search/shell tools, model-gated web and
 multimodal tools, multiple provider adapters, agents, plans/TODOs, skills,
@@ -18,8 +18,10 @@ SBCL, ASDF/UIOP, and optional system tools.
   Tab completion, closed transcript dialog boxes, right-hand TODO plan sidebar,
   popups, themes, coalesced mouse-wheel scrolling with cached transcript
   wrapping, terminal resize adaptation, ESC interrupt, F5 retry, Windows
-  console raw-input completion, a bottom-left agent strip (`Shift+Tab` to
-  switch), and a bottom-center git/toolchain info bar.
+  console raw-input completion, mouse text selection with clipboard
+  copy/paste (`Ctrl+C`/`Ctrl+V`/right-click), a compact bottom-left current
+  agent indicator (`Shift+Tab` to cycle), and a bottom-right git/project
+  toolchain info bar.
 - **Terminal title**: shows `>_ Common Harness` while idle,
   `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
   turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
@@ -32,7 +34,8 @@ SBCL, ASDF/UIOP, and optional system tools.
   it, fetches the LLM index, and opens dialogs for the model, thinking level
   (`low`/`high`/`max`), and compute speed (`standard`/`fast`/`ultrafast`).
   Invalid keys show a retry popup; cancelling returns to the main interface.
-- **Tools**: file read/write/edit, glob/grep, shell, skills, plans/TODOs,
+- **Tools**: file read/write/edit with git-style insertion/deletion diffs for
+  LLM writes and edits, glob/grep, shell, skills, plans/TODOs,
   `ask_user` (bottom-docked choice/text/secret prompts driven by the LLM with
   Up/Down selection), plus model-gated `web_search`, `web_fetch`, `parse_file`,
   `ocr_image`, `transcribe_audio`, and `text_to_speech`. On Windows, `auto`
@@ -51,6 +54,26 @@ SBCL, ASDF/UIOP, and optional system tools.
   (or refreshes a source checkout) and `/restart` re-execs with the same
   conversation; `/update force` reinstalls the latest release even at the
   same version.
+
+### What's new in v0.0.5-patch2 (TALOS)
+
+- `!` commands cooperate with the harness: `!cd` / `!chdir` /
+  `!Set-Location` update the active Workspace (including `!cd target && cmd`
+  and `!cd -`), and pure `cd` no longer prints shell output.
+- External command output (PowerShell/`!` commands) uses UTF-8 console
+  encoding, trims trailing padding/wrapping whitespace, drops stray leading
+  blanks, and collapses duplicate blank lines; slash-command rendering trims
+  trailing spaces and preserves compact line spacing.
+- The bottom bar shows only `current: <agent>` on the left (`Shift+Tab`
+  cycles agents), and moves git plus the **current project's** language
+  environments to the right. Toolchain detection uses project files
+  (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `pom.xml`,
+  `pubspec.yaml`, etc.) instead of listing every installed runtime.
+- Clipboard and mouse support: drag-select transcript text to copy, `Ctrl+C`
+  copies the selection/input/last message, `Ctrl+V` or right-click pastes,
+  and bracketed paste is handled in the main input and modal fields.
+- LLM file writes/edits render git-style diffs (`---`/`+++`, `@@` hunks,
+  green `+` insertions, red `-` deletions, and `+N -M` summary stats).
 
 ### What's new in v0.0.5-patch1 (TALOS)
 
@@ -191,7 +214,7 @@ curl -fsSL https://arkimium.github.io/common-harness/install | sh
 
 # Pin a version or customize the install:
 curl -fsSL https://arkimium.github.io/common-harness/install \
-  | sh -s -- --version 0.0.5-patch1 --prefix "$HOME/.local"
+  | sh -s -- --version 0.0.5-patch2 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
@@ -201,7 +224,7 @@ irm https://arkimium.github.io/common-harness/install.ps1 | iex
 
 # Pin a version or customize the install:
 & ([scriptblock]::Create((irm https://arkimium.github.io/common-harness/install.ps1))) `
-  -Version 0.0.5-patch1 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
+  -Version 0.0.5-patch2 -Prefix "$env:LOCALAPPDATA\Programs\common-harness"
 ```
 
 The install scripts served from GitHub Pages are generated from
@@ -246,7 +269,7 @@ winget/scoop/Chocolatey on Windows). Disable with
 git clone https://github.com/arkimium/common-harness.git
 cd common-harness
 make build                    # builds dist/cm and dist/release/... archive
-./dist/cm --version           # Common Harness v0.0.5-patch1 - TALOS
+./dist/cm --version           # Common Harness v0.0.5-patch2 - TALOS
 
 # Run directly from source without building an executable:
 export DEEPSEEK_API_KEY=...
@@ -526,11 +549,11 @@ support `api` (`openai`/`anthropic`), `base_url`, `model`, `label`,
 | `teacher` | Explain code/concepts without edits | read-only |
 
 Switch with `/switch NAME`, `/agents`, or `Shift+Tab` in the fullscreen input
-(the bottom-left bar lists the agents and highlights the current one). Custom
-agents can be defined under `agents` in settings with `description`,
-`prompt`/`system`, and `tools`. Subagent delegation is not implemented. When
-the planner agent finishes a reply, the TUI reminds you to switch to `expert`
-before executing the plan.
+(the bottom-left bar shows only `current: <agent>`, and `Shift+Tab` cycles the
+built-in agents in order). Custom agents can be defined under `agents` in
+settings with `description`, `prompt`/`system`, and `tools`. Subagent
+delegation is not implemented. When the planner agent finishes a reply, the
+TUI reminds you to switch to `expert` before executing the plan.
 
 ### Permissions, skills, and sessions
 
@@ -562,7 +585,10 @@ before executing the plan.
 ### Tools and commands
 
 Tools: `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `skill`,
-`update_plan`, `ask_user`, and the capability-gated tools above. `update_plan` writes a
+`update_plan`, `ask_user`, and the capability-gated tools above. `write_file`
+and `edit_file` attach a unified diff to the tool entry: expanded output shows
+`---`/`+++` headers, `@@` hunks, green `+` insertions, red `-` deletions, and a
+`+N -M` summary (collapsed rows keep the stats). `update_plan` writes a
 markdown plan (default `PLAN.md`) and drives the right-hand TODO sidebar;
 completed items render as `~item~`. Tool output is capped; harness warnings
 stay out of model context. Command timeout uses `timeout`/`gtimeout` when
@@ -576,18 +602,27 @@ Common commands: `/help`, `/login`, `/logout`, `/provider`, `/model`,
 `/session`, `/new`, `/compress`, `/clean`, `/clear`, `/update [check|force]`,
 `/restart`, `/reload`, `/copyright`, `/wq`; `!COMMAND` runs a local shell
 command, `@TEXT` sends text literally, `//text` sends a literal leading slash.
-Slash and option completion is live: Enter/Tab applies completions, the
-highlighted item is marked with `▸`, and Tab cycles matches. Option and
-confirmation popups (model/thinking/speed/settings/update/skills) navigate with
-Up/Down or PgUp/PgDn. Slash commands run locally and are not gated by the
-model tool permission mode. `Ctrl+E` toggles detailed thinking and tool output
-live, including while a command is running; compact command output shows
-`Executing: ...`, then `OK, <time>` or `FAILED, <time>`. The conversation
-scrolls with the mouse wheel (queued wheel events are coalesced and transcript
-wrapping is cached), PgUp/PgDn, or Ctrl+Up/Down. The bottom-left bar lists
-agents (`Shift+Tab` cycles them), and the bottom-center bar shows the current
-git branch, commit count, unpushed commit count, and installed toolchain
-versions for the workspace. Run
+Leading `!cd` / `!chdir` / `!Set-Location` commands update the harness
+Workspace (relative paths, `~`, `$HOME`, quoting, `!cd -`, and chains such as
+`!cd sub && ls`), without printing shell directory output for a pure `cd`.
+Shell output is UTF-8 normalized (CRLF handled, trailing padding trimmed,
+duplicate blank lines collapsed) and slash-command output preserves compact
+line spacing. Slash and option completion is live: Enter/Tab applies
+completions, the highlighted item is marked with `▸`, and Tab cycles matches.
+Option and confirmation popups (model/thinking/speed/settings/update/skills)
+navigate with Up/Down or PgUp/PgDn. Slash commands run locally and are not
+gated by the model tool permission mode. `Ctrl+E` toggles detailed thinking
+and tool output live, including while a command is running; compact command
+output shows `Executing: ...`, then `OK, <time>` or `FAILED, <time>`. The
+conversation scrolls with the mouse wheel (queued wheel events are coalesced
+and transcript wrapping is cached), PgUp/PgDn, or Ctrl+Up/Down. Dragging with
+the left mouse button selects and copies transcript text; `Ctrl+C` copies the
+selection, current input, or last message, `Ctrl+V` (or right-click) pastes
+into the input or a modal text field, and bracketed paste is supported. The
+bottom-left bar shows `current: <agent>` (`Shift+Tab` cycles agents), and the
+bottom-right bar shows the current git branch, commit count, unpushed commit
+count, plus only the language environments detected for the current project.
+Run
 `/help` in the app or `cm --help` for CLI options (`--provider`, `--model`,
 `--agent`, `--thinking`, `--context-length`, `--permissions`, `--settings`,
 `--skills-dir`, `--prompt`, `--no-color`, `--resume-file`, `--version`).

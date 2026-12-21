@@ -441,19 +441,209 @@ thread so timeouts also work on macOS and Windows."
              (text (concat header selected)))
         (values text t))))))
 
+;;;; git-style diff helpers for write_file/edit_file
+
+(defun diff-text-lines (text)
+  (when (and (stringp text) (plusp (length text)))
+    (let ((lines (split-lines text)))
+      (if (and (cdr lines) (string-empty-p (car (last lines))))
+          (butlast lines)
+          lines))))
+
+(defun diff-lcs-mid (old-lines new-lines)
+  (let* ((n (length old-lines))
+         (m (length new-lines))
+         (old-vector (coerce old-lines 'vector))
+         (new-vector (coerce new-lines 'vector)))
+    (if (or (zerop n) (zerop m) (> (* n m) 250000))
+        (append (loop for index below n
+                      collect (concat "-" (aref old-vector index)))
+                (loop for index below m
+                      collect (concat "+" (aref new-vector index))))
+        (let ((table (make-array (list (1+ n) (1+ m))
+                                 :initial-element 0)))
+          (loop for i from (1- n) downto 0
+                do (loop for j from (1- m) downto 0
+                         do (setf (aref table i j)
+                                  (if (string= (aref old-vector i)
+                                               (aref new-vector j))
+                                      (1+ (aref table (1+ i) (1+ j)))
+                                      (max (aref table (1+ i) j)
+                                           (aref table i (1+ j)))))))
+          (let ((operations '())
+                (i 0)
+                (j 0))
+            (loop while (or (< i n) (< j m))
+                  do (cond
+                       ((and (< i n) (< j m)
+                             (string= (aref old-vector i)
+                                      (aref new-vector j)))
+                        (push (concat " " (aref old-vector i)) operations)
+                        (incf i)
+                        (incf j))
+                       ((and (< i n)
+                             (or (>= j m)
+                                 (>= (aref table (1+ i) j)
+                                     (aref table i (1+ j)))))
+                        (push (concat "-" (aref old-vector i)) operations)
+                        (incf i))
+                       (t
+                        (push (concat "+" (aref new-vector j)) operations)
+                        (incf j))))
+            (nreverse operations))))))
+
+(defun diff-line-operations (old-lines new-lines)
+  (let* ((old-vector (coerce old-lines 'vector))
+         (new-vector (coerce new-lines 'vector))
+         (n (length old-vector))
+         (m (length new-vector))
+         (prefix 0)
+         (suffix 0))
+    (loop while (and (< prefix n) (< prefix m)
+                     (string= (aref old-vector prefix)
+                              (aref new-vector prefix)))
+          do (incf prefix))
+    (loop while (and (< suffix (- n prefix)) (< suffix (- m prefix))
+                     (string= (aref old-vector (- n suffix 1))
+                              (aref new-vector (- m suffix 1))))
+          do (incf suffix))
+    (append
+     (loop for index below prefix
+           collect (concat " " (aref old-vector index)))
+     (diff-lcs-mid (loop for index from prefix below (- n suffix)
+                         collect (aref old-vector index))
+                   (loop for index from prefix below (- m suffix)
+                         collect (aref new-vector index)))
+     (loop for index from (- n suffix) below n
+           collect (concat " " (aref old-vector index))))))
+
+(defun diff-normalized-path (name)
+  (string-left-trim "/"
+                    (string-replace-all (or name "") (string #\\) "/")))
+
+(defun make-file-diff (old-content new-content display-name
+                       &key existed action (max-lines 200))
+  "Build a git-style unified diff plist for a file change."
+  (let* ((display-name (diff-normalized-path display-name))
+         (old-lines (if existed (diff-text-lines old-content) nil))
+         (new-lines (diff-text-lines new-content))
+         (operations (if existed
+                         (diff-line-operations old-lines new-lines)
+                         (mapcar (lambda (line) (concat "+" line))
+                                 new-lines)))
+         (insertions (count-if (lambda (line)
+                                 (and (plusp (length line))
+                                      (char= (char line 0) #\+)))
+                               operations))
+         (deletions (count-if (lambda (line)
+                                (and (plusp (length line))
+                                     (char= (char line 0) #\-)))
+                              operations)))
+    (when (or (not existed) (plusp insertions) (plusp deletions))
+      (let* ((operation-vector (coerce operations 'vector))
+             (count (length operation-vector))
+             (changed-indices
+               (loop for index below count
+                     for line = (aref operation-vector index)
+                     when (and (plusp (length line))
+                               (member (char line 0) '(#\+ #\-)))
+                       collect index))
+             (old-before (make-array (1+ count) :initial-element 0))
+             (new-before (make-array (1+ count) :initial-element 0))
+             (header '())
+             (body '())
+             (emitted 0)
+             (truncated nil))
+        (loop for index below count
+              for line = (aref operation-vector index)
+              do (setf (aref old-before (1+ index))
+                       (+ (aref old-before index)
+                          (if (and (plusp (length line))
+                                   (char= (char line 0) #\+))
+                              0
+                              1)))
+                 (setf (aref new-before (1+ index))
+                       (+ (aref new-before index)
+                          (if (and (plusp (length line))
+                                   (char= (char line 0) #\-))
+                              0
+                              1))))
+        (push (if existed (format nil "--- a/~A" display-name) "--- /dev/null")
+              header)
+        (push (format nil "+++ b/~A" display-name) header)
+        (when (null changed-indices)
+          (push (format nil "@@ -~D,~D +~D,~D @@"
+                        0 0
+                        (if (plusp (length new-lines)) 1 0)
+                        (length new-lines))
+                body))
+        (let ((index 0)
+              (change-count (length changed-indices)))
+          (loop while (< index change-count)
+                do (let* ((first-change (nth index changed-indices))
+                          (start (max 0 (- first-change 3)))
+                          (end (min (1- count) (+ first-change 3))))
+                     (incf index)
+                     (loop while (< index change-count)
+                           for next-change = (nth index changed-indices)
+                           while (<= (- next-change 3) (1+ end))
+                           do (setf end (min (1- count) (+ next-change 3)))
+                              (incf index))
+                     (let* ((hunk-old-start (aref old-before start))
+                            (hunk-new-start (aref new-before start))
+                            (old-count (- (aref old-before (1+ end))
+                                          hunk-old-start))
+                            (new-count (- (aref new-before (1+ end))
+                                          hunk-new-start)))
+                       (push (format nil "@@ -~D,~D +~D,~D @@"
+                                     (if existed (1+ hunk-old-start) 0)
+                                     old-count
+                                     (if existed
+                                         (1+ hunk-new-start)
+                                         (if (zerop new-count) 0 1))
+                                     new-count)
+                             body))
+                     (loop for op-index from start to end
+                           for line = (aref operation-vector op-index)
+                           do (if (>= emitted max-lines)
+                                  (setf truncated t)
+                                  (progn
+                                    (push line body)
+                                    (incf emitted)))))))
+        (when truncated
+          (push (format nil "... (~D more diff line~:P)"
+                        (max 0 (- count emitted)))
+                body))
+        (list :path display-name
+              :action (or action (if existed "updated" "created"))
+              :insertions insertions
+              :deletions deletions
+              :stats (format nil "+~D -~D" insertions deletions)
+              :lines (append (nreverse header) (nreverse body)))))))
+
 ;;;; write_file
 
 (defun tool-write-file (arguments context)
   (declare (ignore context))
   (let* ((path (resolve-tool-path (string-argument arguments "path")))
-         (content (string-argument arguments "content" :allow-empty t)))
+         (content (string-argument arguments "content" :allow-empty t))
+         (display-name (display-path path))
+         (existed (not (null (probe-file path))))
+         (old-content (when existed
+                        (handler-case (read-text-file path)
+                          (error () nil)))))
     (when (uiop:directory-exists-p path)
       (error 'tool-error :message (format nil "Expected a file path, got a directory: ~A"
-                                          (display-path path))))
-    (let ((characters (write-text-file path content)))
+                                          display-name)))
+    (let* ((characters (write-text-file path content))
+           (diff (make-file-diff old-content content display-name
+                                 :existed (and existed old-content t)
+                                 :action (if existed "updated" "created"))))
       (values (format nil "Wrote ~D characters to ~A."
-                      characters (display-path path))
-              t))))
+                      characters display-name)
+              t
+              nil
+              (list :diff diff)))))
 
 ;;;; edit_file
 
@@ -485,11 +675,16 @@ thread so timeouts also work on macOS and Windows."
                 :message (format nil "old_string occurs ~D times in ~A; add context or set replace_all=true."
                                  occurrences (display-path path))))
         (t
-         (let ((updated (string-replace-all content old-string new-string)))
+         (let* ((updated (string-replace-all content old-string new-string))
+                (display-name (display-path path))
+                (diff (make-file-diff content updated display-name
+                                      :existed t :action "edited")))
            (write-text-file path updated)
            (values (format nil "Replaced ~D occurrence~:P in ~A."
-                           occurrences (display-path path))
-                   t)))))))
+                           occurrences display-name)
+                   t
+                   nil
+                   (list :diff diff))))))))
 
 ;;;; glob
 
@@ -1865,7 +2060,7 @@ thread so timeouts also work on macOS and Windows."
       (return-from execute-tool
         (values "ERROR: tool arguments must be a JSON object." nil)))
     (handler-case
-        (multiple-value-bind (output success warning)
+        (multiple-value-bind (output success warning metadata)
             (funcall (tool-handler tool) arguments context)
           (let* ((limit (settings-max-output-chars
                          (tool-context-settings context)))
@@ -1877,7 +2072,7 @@ thread so timeouts also work on macOS and Windows."
                  (notice (or warning
                              (and overflow
                                   "Tool output truncated; warning kept out of model context."))))
-            (values clipped success notice)))
+            (values clipped success notice metadata)))
       (harness-interrupted (condition)
         (error condition))
       (tool-error (condition)

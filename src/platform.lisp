@@ -155,7 +155,9 @@ and PATH separators."
         "-NoLogo"
         "-NoProfile"
         "-Command"
-        command))
+        (concat "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+                "$OutputEncoding=[Console]::OutputEncoding; "
+                command)))
 
 (defun powershell-syntax-command-p (command)
   "True when COMMAND starts with a PowerShell-style verb-noun cmdlet."

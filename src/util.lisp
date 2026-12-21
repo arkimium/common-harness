@@ -168,6 +168,32 @@
           do (write-string new out)
              (setf start (+ position (length old))))))
 
+(defun normalize-command-output (text)
+  "Normalize external command output for display: CRLF/CR to LF, trim trailing
+spaces on each line, drop leading/trailing blank lines, and collapse runs of
+blank lines to a single blank line."
+  (let* ((text (or text ""))
+         (text (string-replace-all text
+                                   (format nil "~C~C" #\Return #\Newline)
+                                   (string #\Newline)))
+         (text (string-replace-all text (string #\Return) (string #\Newline)))
+         (lines (mapcar (lambda (line)
+                          (string-right-trim '(#\Space #\Tab) line))
+                        (split-lines text)))
+         (kept '())
+         (previous-blank t))
+    (dolist (line lines)
+      (let ((blank (string-empty-p line)))
+        (unless (and blank previous-blank)
+          (push line kept)
+          (setf previous-blank blank))))
+    (setf kept (nreverse kept))
+    (loop while (and kept (string-empty-p (first kept)))
+          do (pop kept))
+    (loop while (and kept (string-empty-p (car (last kept))))
+          do (setf kept (butlast kept)))
+    (join-lines kept)))
+
 (defun first-line (string)
   (let ((position (position #\Newline string)))
     (if position (subseq string 0 position) string)))

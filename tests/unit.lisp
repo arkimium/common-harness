@@ -771,11 +771,12 @@ SECRET_SKILL_TOKEN
   (let ((argv (shell-command-arguments "echo hello")))
     (ok (and (consp argv) (stringp (first argv)))
         "shell command arguments built")
-    (check-equal "echo hello" (car (last argv)) "shell command preserved"))
+    (ok (search "echo hello" (car (last argv))) "shell command preserved"))
   (let ((argv (direct-shell-command-arguments "echo hello")))
     (ok (and (consp argv) (stringp (first argv)))
         "direct shell command arguments built")
-    (check-equal "echo hello" (car (last argv)) "direct shell command preserved"))
+    (ok (search "echo hello" (car (last argv)))
+        "direct shell command preserved"))
   (ok (stringp (direct-shell-name)) "direct shell name detected")
    (let ((argv (shell-command-arguments "echo hello" :transport "posix")))
     (ok (or (string= (car (last argv)) "echo hello")
@@ -795,8 +796,8 @@ SECRET_SKILL_TOKEN
       (ok (or (search "powershell" program)
               (search "pwsh" program))
           "Windows auto transport always uses PowerShell")
-      (check-equal "mkdir workspace" (car (last argv))
-                   "PowerShell alias command preserved")))
+      (ok (search "mkdir workspace" (car (last argv)))
+          "PowerShell alias command preserved")))
   (let ((*completion-transport* "powershell"))
     (ok (find "mkdir" (shell-command-catalog) :key #'car :test #'string=)
         "PowerShell alias catalog includes mkdir")
@@ -2769,17 +2770,22 @@ SECRET_SKILL_TOKEN
     (let ((bar-ui (make-ui settings :stream (make-string-output-stream))))
       (setf (ui-env-info bar-ui)
             "main · 2 commits · 1 to push | node 22.1.0")
-      (let ((line (strip-ansi (ui-info-bar-render bar-ui 110))))
-        (ok (search "[expert]" line)
-            "agent strip highlights current agent")
-        (ok (search "planner" line)
-            "bottom-left shows built-in planner agent")
-        (ok (search "general" line)
-            "bottom-left shows built-in general agent")
+      (let* ((line (strip-ansi (ui-info-bar-render bar-ui 110)))
+             (env "main · 2 commits · 1 to push | node 22.1.0")
+             (tail (subseq line (max 0 (- (length line) (length env))))))
+        (ok (search "current: expert" line)
+            "bottom-left shows compact current agent")
+        (ok (not (search "planner" line))
+            "bottom-left no longer lists every agent")
+        (ok (not (search "general" line))
+            "bottom-left omits other built-in agents")
         (ok (search "main · 2 commits · 1 to push" line)
-            "bottom-center shows git summary")
+            "bottom-right shows git summary")
         (ok (search "node 22.1.0" line)
-            "bottom-center shows toolchain versions")))
+            "bottom-right shows project toolchain versions")
+        (check-equal env tail "toolchain info is right-aligned")
+        (check-equal 110 (length line)
+                     "info bar fills the terminal width")))
     (setf (settings-agent settings)
           (lookup-agent (settings-agents settings) "expert"))
     (setf (ui-agent-change-fn ui)
@@ -2806,6 +2812,346 @@ SECRET_SKILL_TOKEN
     (check-equal nil (ui-extract-version-number "no version here")
                  "missing version returns nil")))
 
+(defun patch2-tests (root)
+  (format t "~%-- Bang cd, output cleanup, project languages, clipboard, and diffs --~%")
+  ;; Command output normalization
+  (check-equal (format nil "    Directory: C:\\work~%~%Mode Name~%~A"
+                       "d----- a.md")
+               (normalize-command-output
+                (format nil "~C~C~C~C    Directory: C:\\work   ~C~C~C~C~C~CMode Name~C~Cd----- a.md   ~C~C"
+                        #\Return #\Newline #\Return #\Newline
+                        #\Return #\Newline #\Return #\Newline #\Return #\Newline
+                        #\Return #\Newline #\Return #\Newline))
+               "normalize command output strips trailing spaces and extra blanks")
+  ;; cd parsing
+  (multiple-value-bind (target remainder matched)
+      (parse-leading-cd-command "cd \"My Dir\" && echo ok")
+    (ok matched "cd chain parsed")
+    (check-equal "My Dir" target "cd quoted target")
+    (check-equal "echo ok" remainder "cd chain remainder"))
+  (multiple-value-bind (target remainder matched)
+      (parse-leading-cd-command "Set-Location -Path ../next; pwd")
+    (ok matched "Set-Location parsed")
+    (check-equal "../next" target "Set-Location target")
+    (check-equal "pwd" remainder "Set-Location remainder"))
+  (multiple-value-bind (target remainder matched)
+      (parse-leading-cd-command "cd")
+    (ok matched "bare cd parsed")
+    (check-equal "" target "bare cd targets home")
+    (check-equal "" remainder "bare cd has no remainder"))
+  (multiple-value-bind (target remainder matched)
+      (parse-leading-cd-command "echo hello")
+    (declare (ignore target remainder))
+    (ok (not matched) "non-cd command not matched"))
+  ;; Workspace switching
+  (let* ((work (merge-pathnames "cd-work/" root))
+         (sub (merge-pathnames "sub/" work))
+         (original (uiop:getcwd))
+         (ui (make-ui (load-settings
+                       :settings-path (merge-pathnames "cd-settings.json" root))
+                      :stream (make-string-output-stream)))
+         (runtime (make-runtime :settings (ui-settings ui) :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system "" :messages nil)))
+    (ensure-directories-exist sub)
+    (unwind-protect
+         (progn
+           (uiop:chdir work)
+           (run-bang-command runtime "!cd sub")
+           (ok (equal (canonical-path-key sub)
+                      (canonical-path-key (uiop:getcwd)))
+               "!cd changes harness workspace")
+           (run-bang-command runtime "!cd -")
+           (ok (equal (canonical-path-key work)
+                      (canonical-path-key (uiop:getcwd)))
+               "!cd - returns to previous workspace"))
+      (uiop:chdir original)))
+  ;; Project language detection
+  (let* ((node-go (merge-pathnames "proj-node-go/" root))
+         (python (merge-pathnames "proj-python/" root))
+         (flutter (merge-pathnames "proj-flutter/" root))
+         (dart (merge-pathnames "proj-dart/" root))
+         (matlab (merge-pathnames "proj-matlab/" root))
+         (empty (merge-pathnames "proj-empty/" root)))
+    (ensure-directories-exist node-go)
+    (ensure-directories-exist python)
+    (ensure-directories-exist flutter)
+    (ensure-directories-exist dart)
+    (ensure-directories-exist matlab)
+    (ensure-directories-exist empty)
+    (with-open-file (stream (merge-pathnames "package.json" node-go)
+                            :direction :output :if-exists :supersede)
+      (write-string "{}" stream))
+    (with-open-file (stream (merge-pathnames "go.mod" node-go)
+                            :direction :output :if-exists :supersede)
+      (write-string "module x" stream))
+    (with-open-file (stream (merge-pathnames "main.py" python)
+                            :direction :output :if-exists :supersede)
+      (write-string "print(1)" stream))
+    (with-open-file (stream (merge-pathnames "pubspec.yaml" flutter)
+                            :direction :output :if-exists :supersede)
+      (write-string (format nil "dependencies:~%  flutter:~%    sdk: flutter") stream))
+    (with-open-file (stream (merge-pathnames "pubspec.yaml" dart)
+                            :direction :output :if-exists :supersede)
+      (write-string "name: pure_dart" stream))
+    (with-open-file (stream (merge-pathnames "plot.m" matlab)
+                            :direction :output :if-exists :supersede)
+      (write-string "x = 1;" stream))
+    (check-equal '("node" "go") (ui-detect-project-languages node-go)
+                 "detects node and go projects")
+    (check-equal '("python") (ui-detect-project-languages python)
+                 "detects python project")
+    (check-equal '("flutter") (ui-detect-project-languages flutter)
+                 "detects flutter project")
+    (check-equal '("dart") (ui-detect-project-languages dart)
+                 "detects dart project")
+    (check-equal '("matlab") (ui-detect-project-languages matlab)
+                 "detects matlab project")
+    (ok (null (ui-detect-project-languages empty))
+        "empty project reports no language environment"))
+  ;; Shell output rendering without wrapped blank rows
+  (let* ((settings (load-settings :settings-path (merge-pathnames "shell-format.json" root)))
+         (ui (make-ui settings :stream (make-string-output-stream))))
+    (setf (ui-fullscreen-p ui) t (ui-width ui) 60 (ui-height ui) 24)
+    (ui-shell-result ui
+                     (format nil "    Directory: C:\\x~C~C~C~CMode  Name~C~C----  ----~C~Cd-----  a.txt~C~C-a---- b.txt~C~C"
+                             #\Return #\Newline #\Return #\Newline
+                             #\Return #\Newline #\Return #\Newline
+                             #\Return #\Newline #\Return #\Newline)
+                     0 nil nil)
+    (let* ((lines (mapcar #'strip-ansi (ui-feedback-visual-lines ui 60)))
+           (row-hits (remove-if-not (lambda (line)
+                                      (or (search "d-----" line)
+                                          (search "-a----" line)))
+                                    lines)))
+      (check-equal 2 (length row-hits)
+                   "shell table rows rendered once")
+      (ok (not (find-if (lambda (line)
+                          (and (search "d-----" line)
+                               (search "-a----" line)))
+                        lines))
+          "shell table rows are not collapsed into one line")
+      (ok (not (find-if (lambda (line) (search "... [truncated]" line))
+                        lines))
+          "shell output does not wrap trailing padding into blank rows")))
+  ;; Slash commands produce compact lines without double blank runs
+  (let* ((settings (load-settings :settings-path (merge-pathnames "slash-format.json" root)))
+         (ui (make-ui settings :stream (make-string-output-stream)))
+         (runtime (make-runtime :settings settings :ui ui
+                                :cli (make-cli :skills-dirs '())
+                                :system "" :messages nil
+                                :dialogs (list (new-dialog "dialog 1"))
+                                :current-dialog-index 0)))
+    (setf (ui-fullscreen-p ui) t (ui-raw-mode-p ui) nil
+          (ui-width ui) 100 (ui-height ui) 30)
+    (dolist (command '("/help" "/settings show" "/provider" "/model"
+                       "/agents" "/thinking" "/capabilities" "/context"
+                       "/permissions" "/identity" "/skills" "/sessions"
+                       "/copyright"))
+      (setf (ui-feedback ui) (make-array 0 :adjustable t :fill-pointer 0))
+      (ignore-errors (handle-command runtime command))
+      (let* ((lines (mapcar #'strip-ansi (ui-feedback-visual-lines ui 100)))
+             (double-blank
+               (loop for tail on lines
+                     thereis (and (rest tail)
+                                  (string-empty-p (first tail))
+                                  (string-empty-p (second tail))))))
+        (ok (not double-blank)
+            (format nil "~A has no doubled blank lines" command))
+        (ok (not (find-if (lambda (line)
+                            (let ((trimmed (string-right-trim
+                                            '(#\Space #\Tab) line)))
+                              (and (plusp (length line))
+                                   (> (length line) (length trimmed)))))
+                          lines))
+            (format nil "~A has no trailing spaces" command)))))
+  ;; Clipboard, mouse selection, Ctrl+C/Ctrl+V, bracket paste
+  (let* ((settings (load-settings :settings-path (merge-pathnames "clipboard.json" root)))
+         (stream (make-string-output-stream))
+         (ui (make-ui settings :stream stream))
+         (captured nil)
+         (*clipboard-getter* (lambda () "pasted text"))
+         (*clipboard-setter* (lambda (text) (setf captured text) t)))
+    (setf (ui-fullscreen-p ui) t (ui-raw-mode-p ui) t
+          (ui-width ui) 80 (ui-height ui) 24)
+    (ui-user-message ui "hello world")
+    (ui-render ui)
+    (let ((row nil)
+          (col nil))
+      (loop for index below (length (ui-rendered-rows ui))
+            while (null row)
+            do (let ((position (search "hello world"
+                                       (aref (ui-rendered-rows ui) index))))
+                 (when position
+                   (setf row index col position))))
+      (ok row "selection test row located")
+      (when row
+        (ui-handle-mouse-event ui (list :mouse-down (1+ col) (1+ row)))
+        (ui-handle-mouse-event ui (list :mouse-drag (+ col 11) (1+ row)))
+        (ui-handle-mouse-event ui (list :mouse-up (+ col 11) (1+ row)))
+        (check-equal "hello world" captured
+                     "mouse drag selects and copies transcript text")
+        (get-output-stream-string stream)
+        (ui-render ui)
+        (let ((highlight-output (get-output-stream-string stream)))
+          (ok (search (format nil "~C[7m" #\Escape) highlight-output)
+              "selection is reverse-video highlighted"))))
+    ;; Ctrl+V paste then Enter
+    (setf captured nil)
+    (clear-pending-input)
+    (queue-input-char (code-char 22))
+    (queue-input-char #\Return)
+    (unwind-protect
+        (check-equal "pasted text" (ui-read-line ui)
+                     "Ctrl+V pastes clipboard into input")
+      (clear-pending-input))
+    ;; Ctrl+C copies the input without clearing it
+    (setf captured nil)
+    (clear-pending-input)
+    (queue-input-char #\a)
+    (queue-input-char #\b)
+    (queue-input-char #\c)
+    (queue-input-char (code-char 3))
+    (queue-input-char #\Return)
+    (unwind-protect
+        (progn
+          (check-equal "abc" (ui-read-line ui)
+                       "Ctrl+C keeps the input text")
+          (check-equal "abc" captured "Ctrl+C copies input text"))
+      (clear-pending-input))
+    ;; Ctrl+C copies last message when input is empty
+    (setf captured nil)
+    (ui-append-entry ui :assistant "final assistant answer")
+    (clear-pending-input)
+    (queue-input-char (code-char 3))
+    (queue-input-char #\Return)
+    (unwind-protect
+        (progn
+          (check-equal "" (ui-read-line ui) "Ctrl+C with empty input")
+          (check-equal "final assistant answer" captured
+                       "Ctrl+C copies last transcript message"))
+      (clear-pending-input))
+    ;; Bracketed paste
+    (clear-pending-input)
+    (queue-test-text
+     (concatenate 'string
+                  (string #\Escape) "[200~bracket paste"
+                  (string #\Escape) "[201~" (string #\Return)))
+    (unwind-protect
+        (check-equal "bracket paste" (ui-read-line ui)
+                     "bracketed paste inserts text")
+      (clear-pending-input))
+    ;; Right-click paste into input
+    (clear-pending-input)
+    (unwind-protect
+        (progn
+          (setf (ui-input-active-p ui) t (ui-input ui) "")
+          (ui-handle-mouse-event ui (list :right-click 1 1))
+          (check-equal "pasted text" (ui-input ui)
+                       "right-click pastes clipboard into input"))
+      (setf (ui-input-active-p ui) nil)
+      (clear-pending-input))
+    ;; Modal prompt supports Ctrl+V
+    (clear-pending-input)
+    (queue-input-char (code-char 22))
+    (queue-input-char #\Return)
+    (unwind-protect
+        (check-equal "pasted text"
+                     (ui-prompt-text ui "Title" "Value")
+                     "Ctrl+V pastes in modal prompt")
+      (clear-pending-input))
+    ;; Bracket paste parser
+    (check-equal "hello"
+                 (ui-read-bracketed-paste
+                  (let ((ui2 (make-ui settings :stream (make-string-output-stream))))
+                    (queue-test-text "hello")
+                    (queue-test-text
+                     (concatenate 'string (string #\Escape) "[201~"))
+                    ui2))
+                 "bracketed paste reader collects text")
+    (clear-pending-input))
+  ;; Diff metadata for write_file/edit_file and diff UI
+  (let* ((settings (load-settings :settings-path (merge-pathnames "diff-ui.json" root)))
+         (ui (make-ui settings :stream (make-string-output-stream)))
+         (context (make-tool-context :settings settings :skills nil :ui ui))
+         (file (merge-pathnames "diff-sample.txt" root))
+         (tool (find-tool "write_file"))
+         (edit-tool (find-tool "edit_file")))
+    (setf (ui-fullscreen-p ui) t (ui-width ui) 72 (ui-color ui) t)
+    (ignore-errors (delete-file file))
+    (multiple-value-bind (result success warning metadata)
+        (execute-tool tool
+                      (encode-json (jobj "path" (uiop:native-namestring file)
+                                         "content" (format nil "line1~%line2~%line3~%")))
+                      context)
+      (declare (ignore result warning))
+      (ok success "write_file diff setup succeeds")
+      (let ((diff (getf metadata :diff)))
+        (ok (find-if (lambda (line) (search "--- /dev/null" line))
+                     (getf diff :lines))
+            "created file diff has /dev/null header")
+        (ok (find-if (lambda (line) (string= "+line1" line))
+                     (getf diff :lines))
+            "created file diff shows inserted lines")
+        (check-equal "+3 -0" (getf diff :stats)
+                     "created file diff stats")))
+    (multiple-value-bind (result success warning metadata)
+        (execute-tool edit-tool
+                      (encode-json (jobj "path" (uiop:native-namestring file)
+                                         "old_string" "line2"
+                                         "new_string" "line2 changed"))
+                      context)
+      (declare (ignore result warning))
+      (ok success "edit_file diff setup succeeds")
+      (let* ((diff (getf metadata :diff))
+             (lines (getf diff :lines)))
+        (check-equal "+1 -1" (getf diff :stats)
+                     "edited file diff stats")
+        (ok (find-if (lambda (line) (string= "-line2" line)) lines)
+            "edited file diff shows deletion")
+        (ok (find-if (lambda (line) (string= "+line2 changed" line)) lines)
+            "edited file diff shows insertion")
+        (let ((entry (make-ui-entry
+                      :kind :tool :text "diff-sample.txt"
+                      :meta (list :name "edit_file"
+                                  :summary "diff-sample.txt"
+                                  :success t :elapsed 0.1
+                                  :diff diff))))
+          (setf (ui-thinking-expanded ui) t)
+          (let* ((rendered (ui-tool-entry-lines ui entry 72))
+                 (plain (format nil "~{~A~%~}" (mapcar #'strip-ansi rendered)))
+                 (colored (format nil "~{~A~}" rendered)))
+            (ok (search "edit_file · diff-sample.txt  +1 -1" plain)
+                "tool diff header shows file and stats")
+            (ok (search "-line2" plain)
+                "tool diff box shows deletion line")
+            (ok (search "+line2 changed" plain)
+                "tool diff box shows insertion line")
+            (ok (search (format nil "~C[~Am" #\Escape
+                                (ui-theme-style ui :error))
+                        colored)
+                "deletion is painted with error color")
+            (ok (search (format nil "~C[~Am" #\Escape
+                                (ui-theme-style ui :success))
+                        colored)
+                "insertion is painted with success color")
+            (setf (ui-thinking-expanded ui) nil)
+            (let ((collapsed (format nil "~{~A~%~}"
+                                     (mapcar #'strip-ansi
+                                             (ui-tool-entry-lines ui entry 72)))))
+              (ok (search "+1 -1" collapsed)
+                  "collapsed tool row keeps diff stats")))))))
+  ;; Native Windows clipboard roundtrip (restores previous text)
+  #+win32
+  (let ((old (windows-clipboard-get-text)))
+    (unwind-protect
+         (progn
+           (ok (windows-clipboard-set-text "clip-中文-😀")
+               "Windows clipboard set succeeds")
+           (check-equal "clip-中文-😀" (windows-clipboard-get-text)
+                        "Windows clipboard roundtrips unicode"))
+      (when old (ignore-errors (windows-clipboard-set-text old))))))
+
 (defun main ()
   (let ((root (make-test-directory)))
     (unwind-protect
@@ -2830,6 +3176,7 @@ SECRET_SKILL_TOKEN
            (ui-entry-tests root)
            (ui-feature-tests root)
            (ui-new-feature-tests root)
+           (patch2-tests root)
            (capability-tests root)
            (update-tests root)
            (let* ((settings-path (merge-pathnames "settings.json" root))
