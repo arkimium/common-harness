@@ -23,9 +23,6 @@ SBCL, ASDF/UIOP, and optional system tools.
   agent indicator (`Shift+Tab` to cycle), a bottom-right compact git/project
   toolchain info bar, a Shift+Z Session column with ASCII running/current/
   historical markers, and a fixed header showing the active session title.
-- **Terminal title**: shows `>_ Common Harness` while idle,
-  `>_Common Harness | Initiate Agent Session...` with ASCII animation while a
-  turn runs, and `>_Common Harness | Mission Accomplished.` when it finishes.
 - **Plans and TODOs**: `update_plan` writes `PLAN.md` and updates a right-hand
   TODO column; finished items render as `~item~`.
 - **Providers**: OpenAI-compatible, Anthropic Message, GitHub Copilot, Gemini,
